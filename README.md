@@ -6,9 +6,17 @@ finger. Everything is calculated on the phone; photos are never uploaded.
 ## Put it on your phone
 
 1. On GitHub open **Settings → Pages**.
-2. Under *Build and deployment* choose **Deploy from a branch**, pick the branch
-   that holds this code and the folder `/ (root)`, then **Save**.
+2. Under *Build and deployment* choose **Deploy from a branch**, pick
+   the branch `main` and the folder `/ (root)`, then **Save**.
 3. After a minute or two the page shows an address. Open it on your phone.
+4. Tap **Install app**. On an iPhone, use Safari: Share symbol → *Add to Home
+   Screen*. The app then has its own icon and works without internet.
+
+## Share
+
+- **Share app** sends the link, so others can install it too.
+- **Share or save 3D file** passes on a model (`.glb`). Others can view it with
+  **Open 3D file** in this app, or in other 3D programs.
 
 The app itself is then public, your photos are not. For a private repository,
 GitHub Pages needs a paid GitHub plan.
@@ -45,6 +53,7 @@ Plain JavaScript without a build step. Serve the folder with any web server, e.g
 | `js/geometry.js` | Camera and turntable model |
 | `js/carve.js` | Carves the shape, builds and colours the mesh |
 | `js/viewer.js`, `js/glb.js` | 3D view and `.glb` export |
+| `js/install.js`, `sw.js`, `manifest.webmanifest` | Installing, sharing, offline use |
 | `js/demo.js` | Draws the example photos |
 
 Test (needs Playwright with Chromium): `node test/e2e.mjs`

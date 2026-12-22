@@ -58,3 +58,32 @@ export function toGlb({ positions, normals, colors, indices }) {
   }
   return out;
 }
+
+// Reads a file written by toGlb (not glTF files from other programs).
+export function fromGlb(buffer) {
+  const other = new Error('This is not a 3D file made with this app.');
+  let json;
+  let start;
+  try {
+    const head = new DataView(buffer);
+    if (head.getUint32(0, true) !== 0x46546c67) throw other;
+    const length = head.getUint32(12, true);
+    json = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 20, length)));
+    start = 28 + length;
+  } catch {
+    throw other;
+  }
+  if (json.asset?.generator !== 'photo-to-3d') throw other;
+  try {
+    const [positions, normals, linear, indices] = json.bufferViews.map(({ byteOffset, byteLength }, i) =>
+      new (i === 3 ? Uint32Array : Float32Array)(buffer.slice(start + byteOffset, start + byteOffset + byteLength)),
+    );
+    if (!indices.length || indices.some((i) => i >= positions.length / 3)) throw other;
+    const colors = Uint8Array.from(linear, (c) =>
+      Math.round(255 * (c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055)),
+    );
+    return { positions, normals, colors, indices };
+  } catch {
+    throw new Error('This 3D file is damaged.');
+  }
+}

@@ -1,7 +1,7 @@
 import { segment, boundingBox } from './segment.js';
 import { createViewer } from './viewer.js';
 import { demoPhotos } from './demo.js';
-import { toGlb } from './glb.js';
+import { toGlb, fromGlb } from './glb.js';
 
 const $ = (id) => document.getElementById(id);
 const MAX_SIDE = 640; // photos are shrunk to this; plenty for outlines and colour
@@ -215,6 +215,26 @@ $('count').onchange = refresh;
 $('sensitivity').oninput = drawPreview;
 $('elevation').oninput = () => ($('elevationOut').textContent = `${$('elevation').value}°`);
 
+function showModel() {
+  $('result').hidden = false;
+  viewer ??= createViewer($('viewer'));
+  viewer.show(model);
+  $('result').scrollIntoView({ behavior: 'smooth' });
+}
+
+$('open').onchange = async ({ target }) => {
+  const [file] = target.files;
+  target.value = '';
+  if (!file) return;
+  try {
+    model = fromGlb(await file.arrayBuffer());
+    $('appHint').textContent = '';
+    showModel();
+  } catch (error) {
+    $('appHint').textContent = `Sorry: ${error.message}`;
+  }
+};
+
 $('build').onclick = () => {
   $('build').disabled = true;
   $('progress').hidden = false;
@@ -242,10 +262,7 @@ $('build').onclick = () => {
           ? `Done, but in ${clipped} photos the outline touches the picture edge, so parts may be missing.`
           : 'Done.',
       );
-      $('result').hidden = false;
-      viewer ??= createViewer($('viewer'));
-      viewer.show(model);
-      $('result').scrollIntoView({ behavior: 'smooth' });
+      showModel();
     }
   };
   worker.postMessage({

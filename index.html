@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Photo to 3D</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="importmap">{ "imports": { "three": "./vendor/three.module.js" } }</script>
+</head>
+<body>
+  <main>
+    <h1>Photo to 3D</h1>
+
+    <details>
+      <summary>How to get a good model</summary>
+      <ol>
+        <li>Put the object on a <b>round</b> plate that you can turn (equal marks around its edge help), in front of a plain wall or cloth whose colour differs from the object.</li>
+        <li>Lean the phone against something so that it <b>cannot move</b>, at about the height of the object or slightly above.</li>
+        <li>Take one photo of the scene with the plate but without the object.</li>
+        <li>Put the object in the middle. Take a photo, turn the plate a little <b>counter-clockwise</b> (seen from above), and repeat in equal steps until it has turned once completely.</li>
+        <li>Use bright, even light. Keep your hand out of the picture.</li>
+      </ol>
+      <p>The shape comes from the object's outline, so hollows (like the inside of a cup) are filled in.</p>
+    </details>
+
+    <section>
+      <h2>1. Photos</h2>
+      <label class="field">Photos per full turn
+        <select id="count"><option>16</option><option selected>24</option><option>36</option></select>
+      </label>
+      <label class="field">Phone zoom
+        <select id="zoom"><option value="67">1×</option><option value="37" selected>2× (better)</option></select>
+      </label>
+      <div class="buttons">
+        <button id="camera" class="primary">Use camera</button>
+        <label class="button">Choose photos<input id="files" type="file" accept="image/*" multiple hidden></label>
+        <label class="button">Choose empty-scene photo<input id="bgfile" type="file" accept="image/*" hidden></label>
+        <button id="demo">Try an example</button>
+      </div>
+      <p id="status" role="status">No photos yet.</p>
+      <div id="thumbs"></div>
+      <button id="clear" hidden>Remove all photos</button>
+    </section>
+
+    <section id="settings" hidden>
+      <h2>2. Check the outlines</h2>
+      <p>The object should be coloured and everything else dark. Tap a picture above to inspect it.</p>
+      <canvas id="preview"></canvas>
+      <label class="field">Outline sensitivity <input id="sensitivity" type="range" min="-1.5" max="1.5" step="0.1" value="0"></label>
+      <label class="field">Camera looks down by <output id="elevationOut">20°</output>
+        <input id="elevation" type="range" min="0" max="50" step="1" value="20"></label>
+      <label class="check"><input id="flatBottom" type="checkbox" checked> Its bottom is flat</label>
+      <label class="check"><input id="flatTop" type="checkbox"> Its top is flat (cup, box, tin)</label>
+      <label class="check"><input id="clockwise" type="checkbox"> I turned it clockwise</label>
+      <label class="check"><input id="forgive" type="checkbox" checked> Forgive one bad photo</label>
+      <label class="field">Detail
+        <select id="resolution"><option value="96">Fast</option><option value="144" selected>Normal</option><option value="208">Fine (slow)</option></select>
+      </label>
+      <button id="build" class="primary">Make 3D model</button>
+      <progress id="progress" max="1" hidden></progress>
+    </section>
+
+    <section id="result" hidden>
+      <h2>3. Your model</h2>
+      <div id="viewer"></div>
+      <p>One finger turns it, two fingers zoom.</p>
+      <button id="save">Save 3D file (.glb)</button>
+    </section>
+  </main>
+
+  <dialog id="capture">
+    <video id="video" playsinline muted></video>
+    <p id="hint"></p>
+    <div class="buttons">
+      <button id="shoot" class="primary">Take photo</button>
+      <button id="done">Done</button>
+    </div>
+  </dialog>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

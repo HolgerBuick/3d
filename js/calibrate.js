@@ -106,6 +106,8 @@ export function calibrate(views, box, hint, progress = () => {}, known = null) {
   // Mean error in pixels of the outline rays of photo i.
   let last = 0;
   const direction = [0, 0];
+  // Where each ray touched the object last time: usually still a good place.
+  const touch = outlines.map((points) => new Float64Array(points.length).fill(1));
   const viewError = ({ cam, trig, P }, i, half, every) => {
     const points = outlines[i];
     if (!points.length) return CAP;
@@ -145,7 +147,8 @@ export function calibrate(views, box, hint, progress = () => {}, known = null) {
         best = low;
         return true;
       };
-      let at = 1;
+      let at = touch[i][k];
+      test(at);
       let width_ = half / 10;
       for (let q = -10; q <= 10 && best < 0; q++) if (test(1 + q * width_)) at = 1 + q * width_;
       for (let r = 0; r < 5 && best < 0; r++) {
@@ -154,6 +157,7 @@ export function calibrate(views, box, hint, progress = () => {}, known = null) {
         if (test(middle - width_)) at = middle - width_;
         if (test(middle + width_)) at = middle + width_;
       }
+      touch[i][k] = at;
       total -= best;
       count++;
     }
@@ -175,15 +179,21 @@ export function calibrate(views, box, hint, progress = () => {}, known = null) {
       ((p.fovLong - hint.fovLong) / 6) ** 2 +
       (p.roll / 3) ** 2 +
       ((p.span - 1) / 0.08) ** 2);
-  const error = (p, every = 2) => {
+  // Gives up (Infinity) as soon as the result cannot stay below `limit`; starting
+  // with the photo that was changed makes that quick.
+  const error = (p, every = 2, limit = Infinity, from = 0) => {
     const now = setup(p);
     // Every row of the outlines must be able to meet the turning axis at all.
     const { cam } = now;
     for (const v of [box.v0, box.v1]) if (cam.cos - ((v - cam.cy) / cam.focal) * cam.sin < 0.2) return 1e3;
     const half = reach(p);
+    const base = prior(p);
     let sum = 0;
-    for (let i = 0; i < n; i++) sum += viewError(now, i, half, every);
-    return sum / n + prior(p);
+    for (let k = 0; k < n; k++) {
+      sum += viewError(now, (from + k * jump) % n, half, every);
+      if (sum / n + base >= limit) return Infinity;
+    }
+    return sum / n + base;
   };
 
   const limits = { elevation: [-10, 75], roll: [-8, 8], span: [0.75, 1.25], fovLong: [9, 85], axisU: [0, width] };
@@ -196,7 +206,7 @@ export function calibrate(views, box, hint, progress = () => {}, known = null) {
           for (;;) {
             const next = { ...p, [key]: p[key] + sign * steps[key] };
             if (next[key] < limits[key][0] || next[key] > limits[key][1]) break;
-            const e = error(next);
+            const e = error(next, 2, best - 1e-4);
             if (e >= best - 1e-4) break;
             best = e;
             p = next;
@@ -232,7 +242,8 @@ export function calibrate(views, box, hint, progress = () => {}, known = null) {
           offsets[i] += sign * step;
           if (Math.abs(offsets[i]) > 0.7 * spacing) continue;
           const next = { ...p, offsets };
-          const e = error(next, every) + penalty(offsets);
+          const extra = penalty(offsets);
+          const e = error(next, every, best - 1e-5 - extra, i) + extra;
           if (e < best - 1e-5) {
             best = e;
             p = next;

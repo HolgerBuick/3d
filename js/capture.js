@@ -2,6 +2,7 @@
 const W = 64;
 const H = 48;
 
+// Returns { stop(), moving() }: whether something moved since the last photo.
 export function watchForStillness(video, onStill) {
   const canvas = document.createElement('canvas');
   canvas.width = W;
@@ -11,10 +12,9 @@ export function watchForStillness(video, onStill) {
   let noise = 3; // what the camera shows as "motion" when nothing moves
   let moved = false;
   let calm = 0;
-  let busy = false;
 
-  const timer = setInterval(async () => {
-    if (busy || !video.videoWidth) return;
+  const timer = setInterval(() => {
+    if (!video.videoWidth) return;
     context.drawImage(video, 0, 0, W, H);
     const { data } = context.getImageData(0, 0, W, H);
     if (previous) {
@@ -33,22 +33,15 @@ export function watchForStillness(video, onStill) {
         noise = noise * 0.9 + Math.min(motion, 25) * 0.1;
         calm++;
       }
-      if (moved && calm >= 7) {
+      if (moved && calm >= 5) {
         moved = false;
         calm = 0;
-        busy = true;
-        try {
-          await onStill();
-        } finally {
-          busy = false;
-          previous = null;
-        }
-        return;
+        onStill();
       }
     }
     previous = data;
-  }, 150);
-  return () => clearInterval(timer);
+  }, 100);
+  return { stop: () => clearInterval(timer), moving: () => moved };
 }
 
 let audio = null;

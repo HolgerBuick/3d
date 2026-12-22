@@ -2,7 +2,7 @@ import { segment, outline, complete, boundingBox } from './segment.js';
 import { createViewer } from './viewer.js';
 import { demoPhotos } from './demo.js';
 import { toGlb } from './glb.js';
-import { recognise, loadRecogniser, releaseRecogniser } from './recognise.js';
+import { recognise, warmUp, releaseRecogniser } from './recognise.js';
 import { watchForStillness, beep } from './capture.js';
 import {
   saveModel, listModels, deleteModel, savePhoto, readPhoto, listPhotoIds, deletePhoto, saveWork, readWork,
@@ -24,7 +24,7 @@ let viewer = null;
 let glb = null; // the model on display
 let stream = null;
 let tilt = null; // degrees the camera looks down, from the motion sensor
-let stopWatching = null;
+let watcher = null;
 let wakeLock = null;
 
 // ---------- Photos ----------
@@ -44,14 +44,16 @@ const encode = (canvas, quality) => new Promise((resolve, reject) =>
   canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Das Bild konnte nicht verarbeitet werden.'))), 'image/jpeg', quality));
 
 async function load(source) {
-  // source: File, Blob, data URL or <video>
+  // source: File, Blob or data URL
   let image = source;
   if (typeof source === 'string') image = await (await fetch(source)).blob();
   if (image instanceof Blob) image = await createImageBitmap(image, { imageOrientation: 'from-image' });
-  const w = image.videoWidth || image.width;
-  const h = image.videoHeight || image.height;
-  const large = shrink(image, w, h, PHOTO_SIDE);
-  image.close?.();
+  const large = shrink(image, image.width, image.height, PHOTO_SIDE);
+  image.close();
+  return develop(large);
+}
+
+async function develop(large) {
   const small = shrink(large.canvas, large.canvas.width, large.canvas.height, OUTLINE_SIDE);
   const { width, height } = small.canvas;
   const blob = await encode(large.canvas, 0.92);
@@ -172,14 +174,40 @@ const sameSize = (a, b) => a.width === b.width && a.height === b.height;
 const smart = (r = round) => $('method').value === 'smart' && !r?.example;
 
 // Finds the object in a photo; the result is kept with the photo.
-async function study(photo, r) {
-  if (!smart(r) || photo.sure) return;
+function study(photo, r) {
+  if (!smart(r) || photo.sure) return null;
+  const { point } = r;
+  if (photo.study?.point !== point) photo.study = { point, done: find(photo, point) };
+  return photo.study.done;
+}
+
+async function find(photo, point) {
   try {
-    photo.sure = await recognise(photo, r.point);
+    const sure = await recognise(photo, point);
+    if (photo.study.point === point) photo.sure = sure; // else asked again meanwhile
   } catch (error) {
     console.warn(error);
     $('method').value = 'plain';
     $('status').textContent = 'Die Objekterkennung ließ sich nicht laden (Internet?). Die App vergleicht stattdessen mit dem Hintergrund.';
+  }
+}
+
+// Looks at all photos in the background, so that building has less left to do.
+let preparing = false;
+async function prepare() {
+  if (preparing) return;
+  preparing = true;
+  try {
+    for (;;) {
+      const r = rounds.find((q) => smart(q) && q.photos.some((p) => !p.sure));
+      if (!r || attempt) break;
+      const photo = r.photos.find((p) => !p.sure);
+      await study(photo, r);
+      if (!photo.sure && photo.study.point === r.point) break; // did not work
+      save();
+    }
+  } finally {
+    preparing = false;
   }
 }
 
@@ -221,9 +249,10 @@ $('preview').onclick = (event) => {
   if (!smart() || !round) return;
   const area = $('preview').getBoundingClientRect();
   round.point = [(event.clientX - area.left) / area.width, (event.clientY - area.top) / area.height];
-  for (const photo of round.photos) photo.sure = null;
+  for (const photo of round.photos) photo.sure = photo.study = null;
   save();
   drawPreview();
+  prepare();
 };
 
 // All outlines of a round. A photo whose object is suddenly far larger or smaller
@@ -254,7 +283,7 @@ async function outlines(r, tell) {
       middle(near.map((k) => boxes[k].y0 * 0.4 + boxes[k].y1 * 0.6)) / photo.height,
     ];
     const before = photo.sure;
-    photo.sure = null;
+    photo.sure = photo.study = null;
     await study(photo, { point });
     const again = mask(photo, r);
     const area = again.reduce((a, b) => a + b, 0);
@@ -312,6 +341,7 @@ function refresh() {
   $('resume').hidden = !last?.photos.length || !(last.planned > last.photos.length);
   save();
   if (!$('settings').hidden) drawPreview();
+  prepare();
 }
 
 // Puts a new, empty round in place (0: from scratch, 1: the one from above).
@@ -404,73 +434,91 @@ function onTilt({ beta, gamma }) {
 }
 
 // Without the recogniser the app compares with a photo of the empty scene.
-const needsEmpty = () => !smart() && !round.background;
+const needsEmpty = () => !smart() && !round.background && !round.photos.length;
 
 function hint(problem) {
   const { photos } = round;
   const wanted = Number($('count').value);
-  const full = photos.length >= wanted;
+  const taken = photos.length + undeveloped;
+  const full = taken >= wanted;
   const auto = $('auto').checked;
   let text;
   if (needsEmpty()) text = 'Zuerst der leere Teller, ohne Gegenstand. Tippe auf „Foto machen“.';
   else if (full) text = 'Einmal ganz herum. Tippe auf „Fertig“.';
-  else if (!photos.length) {
+  else if (!taken) {
     text = round === rounds[0]
       ? 'Handy anlehnen, Gegenstand in den Kreis stellen. Dann „Foto machen“.'
       : 'Handy höher stellen, sodass es schräg nach unten schaut. Gegenstand in den Kreis. Dann „Foto machen“.';
   } else text = `Gegenstand etwa ${Math.round(360 / wanted)}° weiterdrehen${auto ? ' und Hand wegnehmen.' : '.'} Handy nicht bewegen.`;
   $('hint').textContent = problem ?? text;
-  $('ringText').textContent = `${photos.length}/${wanted}`;
-  $('ring').style.setProperty('--part', Math.min(1, photos.length / wanted));
+  $('ringText').textContent = `${taken}/${wanted}`;
+  $('ring').style.setProperty('--part', Math.min(1, taken / wanted));
   $('shoot').disabled = full;
-  $('undo').disabled = !photos.length && !round.background;
+  $('undo').disabled = !taken && !round.background;
 }
 
-let shooting = false;
-async function shoot(automatic) {
-  if (shooting) return;
-  const { photos } = round;
+// The picture is taken at once; everything slow happens afterwards, while the
+// object is already being turned on.
+let developing = Promise.resolve();
+let undeveloped = 0;
+
+function shoot(automatic) {
+  const r = round;
   const wanted = Number($('count').value);
-  if (automatic && (needsEmpty() || (smart() && !photos.length) || !$('auto').checked || photos.length >= wanted)) return;
-  shooting = true;
-  $('shoot').disabled = true;
-  try {
-    const photo = await load($('video'));
-    round.tilt ??= tilt;
-    if (needsEmpty()) {
-      round.background = photo;
-    } else {
-      if (smart()) hint('Einen Moment …');
-      await study(photo, round);
-      const box = boundingBox(mask(photo, round), photo.width, photo.height);
-      const small = !box || box.area < photo.width * photo.height * 0.002;
-      if (small || (automatic && box.clipped)) {
-        beep(300);
-        hint(small ? 'Kein Gegenstand zu sehen.' : 'Hand oder Gegenstand ragt aus dem Bild. Bitte noch einmal bewegen.');
-        return;
+  const taken = r.photos.length + undeveloped;
+  if (taken >= wanted || !$('video').videoWidth) return;
+  if (automatic && (needsEmpty() || (smart() && !taken) || !$('auto').checked)) return;
+  const empty = needsEmpty();
+  if (empty && undeveloped) return;
+  const large = shrink($('video'), $('video').videoWidth, $('video').videoHeight, PHOTO_SIDE);
+  undeveloped++;
+  r.tilt ??= tilt;
+  $('flash').classList.remove('on');
+  void $('flash').offsetWidth; // restart the animation
+  $('flash').classList.add('on');
+  beep(!empty && taken + 1 >= wanted ? 1320 : 880);
+  if (!empty) hint();
+  developing = developing.then(async () => {
+    try {
+      const photo = await develop(large);
+      if (empty) r.background = photo;
+      else {
+        r.photos.push(photo);
+        if (r.photos.length === 1) navigator.storage?.persist?.();
+        check(photo, r, automatic);
       }
-      photos.push(photo);
+      undeveloped--;
+      save();
+      if (empty) hint();
+    } catch (error) {
+      undeveloped--;
+      hint(`Das hat nicht geklappt: ${error.message}`);
     }
-    save();
-    if (photos.length === 1) navigator.storage?.persist?.();
-    $('flash').classList.remove('on');
-    void $('flash').offsetWidth; // restart the animation
-    $('flash').classList.add('on');
-    beep(photos.length >= wanted ? 1320 : 880);
-    hint();
-  } catch (error) {
-    hint(`Das hat nicht geklappt: ${error.message}`);
-  } finally {
-    shooting = false;
-    $('shoot').disabled = photos.length >= wanted;
+  });
+}
+
+// Takes a photo back that shows no object, or a hand reaching into the picture.
+async function check(photo, r, automatic) {
+  await study(photo, r);
+  const box = boundingBox(mask(photo, r), photo.width, photo.height);
+  const missing = !box || box.area < photo.width * photo.height * 0.002;
+  const at = r.photos.indexOf(photo);
+  // Once the object has been turned on, a gap would be worse than a poor photo.
+  const latest = at === r.photos.length - 1 && !undeveloped && !watcher?.moving();
+  if (at >= 0 && $('capture').open && (missing || (automatic && box.clipped && latest))) {
+    r.photos.splice(at, 1);
+    beep(300);
+    if (!missing) hint('Hand oder Gegenstand ragt aus dem Bild. Bitte noch einmal bewegen.');
+    else if (latest) hint('Kein Gegenstand zu sehen. Bitte noch einmal.');
+    else hint(`Auf Foto ${at + 1} war kein Gegenstand, es wurde entfernt. Drehe ein kleines Stück zurück.`);
   }
+  save();
 }
 
 // again: add to the photos of the last round instead of starting a new one
 async function photograph(index, again = false) {
   $('camera').disabled = $('second2').disabled = $('resume2').disabled = true;
-  const model = smart({}) ? loadRecogniser() : null;
-  model?.catch(() => {}); // dealt with below
+  if (smart({})) warmUp();
   try {
     // iPhones ask for permission, which must happen directly after the tap.
     await window.DeviceOrientationEvent?.requestPermission?.().catch(() => {});
@@ -487,14 +535,6 @@ async function photograph(index, again = false) {
       $('zoom').value = '37';
     } catch {
       $('zoom').value = '67';
-    }
-    if (model) {
-      $('status').textContent = 'Die Objekterkennung wird geladen (beim ersten Mal 16 MB) …';
-      await model.catch((error) => {
-        console.warn(error);
-        $('method').value = 'plain';
-      });
-      $('status').textContent = '';
     }
     // Only now drop the old photos: opening the camera can fail.
     const kept = [...rounds];
@@ -514,7 +554,7 @@ async function photograph(index, again = false) {
     }
     hint();
     $('capture').showModal();
-    stopWatching = watchForStillness($('video'), () => shoot(true));
+    watcher = watchForStillness($('video'), () => shoot(true));
     round.planned = Number($('count').value);
     stayAwake();
   } catch (error) {
@@ -530,15 +570,16 @@ $('resume2').onclick = () => photograph(0, true);
 
 function stopCamera() {
   window.removeEventListener('deviceorientation', onTilt);
-  stopWatching?.();
-  stopWatching = null;
+  watcher?.stop();
+  watcher = null;
   stream?.getTracks().forEach((t) => t.stop());
   stream = null;
   maySleep();
 }
 
 $('shoot').onclick = () => shoot(false);
-$('undo').onclick = () => {
+$('undo').onclick = async () => {
+  await developing;
   if (round.photos.length) round.photos.pop();
   else round.background = null;
   save();
@@ -551,8 +592,9 @@ $('count').onchange = () => {
   hint();
 };
 $('done').onclick = () => $('capture').close();
-$('capture').onclose = () => {
+$('capture').onclose = async () => {
   stopCamera();
+  await developing;
   const wanted = Number($('count').value);
   const { photos } = round;
   if (!photos.length) rounds = rounds.filter((r) => r !== round);

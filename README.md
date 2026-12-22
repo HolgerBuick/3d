@@ -51,7 +51,8 @@ Plain JavaScript without a build step. Serve the folder with any web server, e.g
 | --- | --- |
 | `js/app.js` | User interface, photo import, camera |
 | `js/capture.js` | Hands-free shutter |
-| `js/recognise.js` | Runs the object recognition network |
+| `js/look.js` | The object recognition network |
+| `js/recognise.js`, `js/recognise-worker.js` | Runs it in the background |
 | `js/segment.js` | Turns its result, or a comparison with the background, into an outline |
 | `js/geometry.js` | Camera and turntable model |
 | `js/calibrate.js` | Finds camera tilt, axis and turning angles from the outlines |

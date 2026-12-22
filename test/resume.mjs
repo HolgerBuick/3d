@@ -80,12 +80,16 @@ try {
 
   await page.click('#camera');
   await page.waitForSelector('#capture[open]', { timeout: 20000 });
+  await page.waitForFunction(() => document.getElementById('video').videoWidth);
   await page.uncheck('#auto');
   for (let i = 1; i <= 3; i++) {
-    await page.click('#shoot');
-    await page.waitForFunction((n) => document.getElementById('ringText').textContent.startsWith(`${n}/`), i);
+    const text = await page.evaluate(() => {
+      document.getElementById('shoot').click();
+      return document.getElementById('ringText').textContent;
+    });
+    assert.equal(text, `${i}/24`, 'the shutter never waits');
   }
-  await page.waitForTimeout(500);
+  await page.waitForTimeout(3000);
   await page.close();
   console.log('closed while taking photos');
 

@@ -151,9 +151,11 @@ export function segment(rgba, background, width, height, sensitivity = 0) {
   const outside = [];
   for (let p = 0; p < diff.length; p += 7) if (!mask[p]) outside.push(diff[p]);
   const usual = outside.length ? median(outside) : 0;
+  // A narrow opening is mostly blurred edge: judge it by its clearest pixels.
+  const clearest = (list) => list.sort((a, b) => a - b)[Math.floor(list.length * 0.15)];
   const filled = (hole) =>
-    hole.pixels.length < area * 0.004 ||
-    (background && median(hole.pixels.map((p) => diff[p])) > usual * 1.8 + 2.5);
+    hole.pixels.length < area * (background ? 0.0004 : 0.004) ||
+    (background && clearest(hole.pixels.map((p) => diff[p])) > usual * 1.8 + 2.5);
   for (const hole of regions(mask, width, 0)) {
     if (!hole.border && filled(hole)) for (const p of hole.pixels) mask[p] = 1;
   }

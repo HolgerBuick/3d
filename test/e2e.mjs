@@ -34,18 +34,27 @@ try {
   const started = Date.now();
   await page.waitForFunction(() => document.getElementById('report').dataset.report, null, { timeout: 90000 });
   console.log(`built in ${Date.now() - started} ms`);
-  // The example is taken with a 17° tilt, 1.5° roll and uneven steps; the app must find out.
-  const report = JSON.parse(await page.getAttribute('#report', 'data-report'));
-  // Angles of the example photos as drawn in js/demo.js, compared in degrees.
-  const drawn = Array.from({ length: 24 }, (_, i) => 15 * (i + 0.3 * Math.sin(i * 2.4) + 0.12 * Math.sin(i * 5.1)));
-  const off = report.offsets.map((o, i) => 15 * report.span * i + (o * 180) / Math.PI - drawn[i]);
-  const mean = off.reduce((a, b) => a + b) / 24;
-  const worst = Math.max(...off.map((o) => Math.abs(o - mean)));
-  console.log({ ...report, offsets: undefined, worstAngle: worst });
-  assert.ok(worst < 2.5, 'turning angles found');
-  assert.equal(report.direction, 1);
-  assert.ok(report.error < 1, 'photos fit together');
-  assert.ok(Math.abs(report.elevation - 17) < 4, 'tilt found');
+  // The example: first round 17° tilt, 1.5° roll; second round 46°, mug moved and
+  // turned; uneven steps in both. The app is told none of it and must find out.
+  const { rounds, second, error } = JSON.parse(await page.getAttribute('#report', 'data-report'));
+  const worst = (angles, n) => {
+    const off = angles.map((a, i) => (a * 180) / Math.PI - (360 / n) * (i + 0.3 * Math.sin(i * 2.4) + 0.12 * Math.sin(i * 5.1)));
+    const same = off.map((o) => o - off[0] - 360 * Math.round((o - off[0]) / 360));
+    const mean = same.reduce((a, b) => a + b) / n;
+    return Math.max(...same.map((o) => Math.abs(o - mean)));
+  };
+  const first = rounds[0];
+  const found = {
+    error, elevation: first.elevation, secondElevation: second.elevation,
+    worst: worst(first.offsets.map((o, i) => (2 * Math.PI * first.span * i) / 24 + o), 24),
+    secondWorst: worst(second.angles, 16), secondError: second.error, likeness: second.likeness,
+  };
+  console.log(found);
+  assert.equal(first.direction, 1);
+  assert.ok(error < 1, 'photos fit together');
+  assert.ok(Math.abs(found.elevation - 17) < 4 && Math.abs(found.secondElevation - 46) < 5, 'tilt found');
+  assert.ok(second.used && second.error < 0.5, 'second round fitted');
+  assert.ok(found.worst < 2.5 && found.secondWorst < 5, 'turning angles found');
   const [download] = await Promise.all([page.waitForEvent('download'), page.click('#save')]);
   const glb = await readFile(await download.path());
   assert.equal(glb.toString('ascii', 0, 4), 'glTF');
@@ -54,9 +63,9 @@ try {
   const { min, max, count } = json.accessors[0];
   const [w, h, d] = [0, 1, 2].map((k) => max[k] - min[k]);
   console.log({ vertices: count, width: w, height: h, depth: d });
-  // The example mug with handle is 0.318 wide, 0.22 high and 0.2 deep.
-  assert.ok(Math.abs(h / w - 0.22 / 0.318) < 0.05, 'height/width');
-  assert.ok(Math.abs(d / w - 0.2 / 0.318) < 0.05, 'depth/width');
+  // The example mug with handle is 0.266 wide, 0.22 high and 0.2 deep.
+  assert.ok(Math.abs(h / w - 0.22 / 0.266) < 0.05, 'height/width');
+  assert.ok(Math.abs(d / w - 0.2 / 0.266) < 0.05, 'depth/width');
   // Volume of the mesh: notices holes and missing parts that the outer size hides.
   const start = 28 + glb.readUInt32LE(12);
   const read = (i, Type) => new Type(new Uint8Array(glb.subarray(start + json.bufferViews[i].byteOffset, start + json.bufferViews[i].byteOffset + json.bufferViews[i].byteLength)).buffer);
@@ -66,14 +75,22 @@ try {
     const [a, b, c] = [0, 1, 2].map((k) => at.subarray(index[t + k] * 3, index[t + k] * 3 + 3));
     volume += (a[0] * (b[1] * c[2] - b[2] * c[1]) + a[1] * (b[2] * c[0] - b[0] * c[2]) + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6;
   }
-  const real = ((Math.PI * 0.22 * (0.1 ** 2 + 0.1 * 0.085 + 0.085 ** 2)) / 3 + 0.8 * 2 * Math.PI ** 2 * 0.06 * 0.018 ** 2) / 0.318 ** 3;
-  console.log({ volume, real });
-  assert.ok(Math.abs(volume / real - 1) < 0.12, 'volume');
+  // Hollow: clearly less than the solid mug (0.0059 / 0.266³), clearly more than nothing.
+  const solid = (Math.PI * 0.22 * (0.1 ** 2 + 0.1 * 0.085 + 0.085 ** 2)) / 3 / 0.266 ** 3;
+  console.log({ share: volume / solid });
+  assert.ok(volume / solid > 0.15 && volume / solid < 0.45, 'mug is hollow');
   if (process.argv[2]) {
     await page.locator('#result').scrollIntoViewIfNeeded();
     await page.waitForTimeout(800);
     await page.screenshot({ path: process.argv[2] });
   }
+  await page.click('#video-share');
+  await page.waitForSelector('#clipBox[open]', { timeout: 20000 });
+  const [clip] = await Promise.all([page.waitForEvent('download'), page.click('#clipSend')]);
+  const film = await readFile(await clip.path());
+  console.log('video', clip.suggestedFilename(), film.length);
+  assert.ok(film.length > 20000, 'video has content');
+  await page.click('#clipClose');
   // The installed app must start and open a saved model without internet.
   await page.evaluate(() => navigator.serviceWorker.ready);
   const cdp = await page.context().newCDPSession(page);

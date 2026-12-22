@@ -19,14 +19,18 @@ Finger drehen kann. Alles wird auf dem Handy berechnet, Fotos werden nie hochgel
 3. **Mit der Kamera aufnehmen**: zuerst den leeren Teller fotografieren.
 4. Gegenstand in die Mitte stellen. Die App löst von selbst aus, sobald die Hand
    weg ist. Teller Schritt für Schritt einmal ganz herumdrehen.
-5. Umrisse prüfen, **3D-Modell erstellen**.
+5. Umrisse prüfen. Bei Tassen, Schalen und Vasen **Innen hohl** wählen.
+6. Empfohlen: **Runde von oben aufnehmen**. Das Handy steht dabei höher und schaut
+   schräg nach unten. Der Gegenstand darf dafür neu hingestellt werden, nur aufrecht.
+7. **3D-Modell erstellen**. Mit **Drehvideo machen und teilen** entsteht ein kurzes
+   Video, das jeder ohne die App ansehen kann.
 
 Kameraneigung, Drehrichtung und ungleiche Drehschritte findet die App selbst heraus.
 
 ## Grenzen
 
-- Die Form entsteht aus Umrissen. Vertiefungen, etwa das Innere einer Tasse, werden
-  ausgefüllt.
+- Die Form entsteht aus Umrissen. Vertiefungen werden ausgefüllt. Bei „Innen hohl“
+  ist die Wandstärke geschätzt, nicht gemessen.
 - Glas, Spiegelndes und Dinge in der Farbe des Hintergrunds gelingen schlecht.
 - Die Unterseite ist auf keinem Foto zu sehen und bleibt einfarbig.
 - Die Proportionen stimmen, die wirkliche Größe ist unbekannt.
@@ -44,6 +48,7 @@ Plain JavaScript without a build step. Serve the folder with any web server, e.g
 | `js/geometry.js` | Camera and turntable model |
 | `js/calibrate.js` | Finds camera tilt, axis and turning angles from the outlines |
 | `js/pattern.js` | Refines the angles by following the surface pattern |
+| `js/align.js` | Fits the second round of photos to the first |
 | `js/carve.js` | Carves the shape and builds the mesh |
 | `js/texture.js` | Covers the mesh with the photos |
 | `js/viewer.js`, `js/glb.js`, `js/store.js` | 3D view, `.glb` export, saved models |

@@ -1,7 +1,8 @@
 // Covers the mesh with the photos themselves. Every triangle picks the photo
 // that shows it best; connected triangles with the same photo form a patch, and
 // all patches are packed into one picture (the "atlas").
-import { project } from './geometry.js';
+import { apply } from './geometry.js';
+import { sample } from './calibrate.js';
 
 const ATLAS_WIDTH = 2048;
 const ATLAS_MAX_HEIGHT = 4096;
@@ -24,14 +25,13 @@ function readPhoto(tex, u, v, out) {
   return out;
 }
 
-export function paint({ positions, normals, indices }, views, { cam, trig }, grid) {
+export function paint({ positions, normals, indices }, views, grid) {
   const { field, size, origin, step } = grid;
   const [nx, ny, nz] = size;
   const V = views.length;
   const T = indices.length / 3;
   const N = positions.length / 3;
-  // Camera position in object coordinates, per photo.
-  const eyes = trig.map(([s, c]) => [-c * cam.axisX - s, -cam.originY, -s * cam.axisX + c]);
+  const eyes = views.map((v) => v.eye);
 
   const blocked = (p, d) => {
     for (let k = 2.5; ; k++) {
@@ -39,7 +39,8 @@ export function paint({ positions, normals, indices }, views, { cam, trig }, gri
       const y = Math.round((p[1] + d[1] * k * step - origin[1]) / step);
       const z = Math.round((p[2] + d[2] * k * step - origin[2]) / step);
       if (x < 0 || y < 0 || z < 0 || x >= nx || y >= ny || z >= nz) return false;
-      if (field[x + nx * (y + ny * z)] > 0.5) return true;
+      // Further away a near miss counts too: the shape is not exact to the hair.
+      if (field[x + nx * (y + ny * z)] > (k > 8 ? 0.02 : 0.5)) return true;
     }
   };
 
@@ -48,6 +49,7 @@ export function paint({ positions, normals, indices }, views, { cam, trig }, gri
   const p = [0, 0, 0];
   const n = [0, 0, 0];
   const dir = [0, 0, 0];
+  const q = [0, 0, 0];
   const label = new Int16Array(T).fill(-1);
   for (let t = 0; t < T; t++) {
     for (let k = 0; k < 3; k++) {
@@ -58,18 +60,17 @@ export function paint({ positions, normals, indices }, views, { cam, trig }, gri
         n[k] += normals[indices[t * 3 + c] * 3 + k] / 3;
       }
     }
-    let best = 0;
     for (let i = 0; i < V; i++) {
       for (let k = 0; k < 3; k++) dir[k] = eyes[i][k] - p[k];
       const length = Math.hypot(dir[0], dir[1], dir[2]);
       for (let k = 0; k < 3; k++) dir[k] /= length;
       const dot = dir[0] * n[0] + dir[1] * n[1] + dir[2] * n[2];
       if (dot < 0.08 || blocked(p, dir)) continue;
-      score[t * V + i] = dot;
-      if (dot > best) {
-        best = dot;
-        label[t] = i;
-      }
+      // Close to the outline the photo mixes object and background.
+      const view = views[i];
+      apply(view.P, p[0], p[1], p[2], q);
+      const edge = sample(view.sdf, view.width, view.height, q[0], q[1]);
+      if (edge > 1.2) score[t * V + i] = dot * Math.min(1, edge / 4);
     }
   }
 
@@ -87,6 +88,30 @@ export function paint({ positions, normals, indices }, views, { cam, trig }, gri
         neighbour[t * 3 + k] = (other / 3) | 0;
         neighbour[other] = t;
         edges.delete(key);
+      }
+    }
+  }
+  // Next to a spot that something hides in a photo (a handle in front, say), a
+  // small error in shape already picks up the wrong colour: avoid that photo there.
+  let clear = score;
+  for (let round = 0; round < 3; round++) {
+    const next = Float32Array.from(clear);
+    for (let t = 0; t < T; t++) {
+      for (let k = 0; k < 3; k++) {
+        const o = neighbour[t * 3 + k];
+        if (o < 0) continue;
+        for (let i = 0; i < V; i++) if (clear[t * V + i] && clear[o * V + i] < 0.02) next[t * V + i] = Math.min(next[t * V + i], 0.015);
+      }
+    }
+    clear = next;
+  }
+  score.set(clear);
+  for (let t = 0; t < T; t++) {
+    let best = 0.03; // anything below shows it too poorly
+    for (let i = 0; i < V; i++) {
+      if (score[t * V + i] > best) {
+        best = score[t * V + i];
+        label[t] = i;
       }
     }
   }
@@ -119,16 +144,37 @@ export function paint({ positions, normals, indices }, views, { cam, trig }, gri
     if (!changed) break;
   }
 
+  // Specks amid unseen surface are chance hits.
+  const seen = new Uint8Array(T);
+  for (let first = 0; first < T; first++) {
+    if (seen[first] || label[first] < 0) continue;
+    const part = [first];
+    let lonely = false;
+    seen[first] = 1;
+    for (let k = 0; k < part.length; k++) {
+      for (let c = 0; c < 3; c++) {
+        const o = neighbour[part[k] * 3 + c];
+        if (o < 0) continue;
+        if (label[o] < 0) lonely = true;
+        else if (!seen[o]) {
+          seen[o] = 1;
+          part.push(o);
+        }
+      }
+    }
+    if (lonely && part.length < Math.max(60, T / 1000)) for (const t of part) label[t] = -1;
+  }
+
   // Average colour of each vertex over all photos that see it: the common
   // brightness to which the patches are matched, so that seams disappear.
   const sums = new Float32Array(N * 4);
   const rgb = [0, 0, 0];
-  const q = [0, 0, 0];
   const at = (vertex, view) => {
-    project(cam, trig[view][0], trig[view][1], positions[vertex * 3], positions[vertex * 3 + 1], positions[vertex * 3 + 2], q);
+    apply(views[view].P, positions[vertex * 3], positions[vertex * 3 + 1], positions[vertex * 3 + 2], q);
     return q;
   };
   for (let t = 0; t < T; t++) {
+    if (label[t] < 0) continue;
     for (let i = 0; i < V; i++) {
       const w = score[t * V + i] ** 4;
       if (w < 0.03) continue;
@@ -142,7 +188,45 @@ export function paint({ positions, normals, indices }, views, { cam, trig }, gri
     }
   }
 
+  // Places no photo shows (the underside, say) take over the colours around them.
+  const tone = new Float32Array(N * 3);
+  const known = new Uint8Array(N);
+  for (let v = 0; v < N; v++) {
+    if (!sums[v * 4 + 3]) continue;
+    known[v] = 1;
+    for (let k = 0; k < 3; k++) tone[v * 3 + k] = sums[v * 4 + k] / sums[v * 4 + 3];
+  }
+  for (;;) {
+    const add = new Map();
+    for (let e = 0; e < T * 3; e++) {
+      const a = indices[e];
+      const b = indices[e % 3 === 2 ? e - 2 : e + 1];
+      for (const [x, y] of [[a, b], [b, a]]) {
+        if (known[x] || !known[y]) continue;
+        const sum = add.get(x) ?? [0, 0, 0, 0];
+        for (let k = 0; k < 3; k++) sum[k] += tone[y * 3 + k];
+        sum[3]++;
+        add.set(x, sum);
+      }
+    }
+    if (!add.size) break;
+    for (const [v, sum] of add) {
+      known[v] = 1;
+      for (let k = 0; k < 3; k++) tone[v * 3 + k] = sum[k] / sum[3];
+    }
+  }
+
   // Patches.
+  // Unseen surface has no photo to lie flat in: split it by direction, so that
+  // floor and wall, for instance, do not end up on top of each other.
+  const kind = Int16Array.from(label);
+  for (let t = 0; t < T; t++) {
+    if (label[t] >= 0) continue;
+    const m = [0, 1, 2].map((k) => normals[indices[t * 3] * 3 + k] + normals[indices[t * 3 + 1] * 3 + k] + normals[indices[t * 3 + 2] * 3 + k]);
+    const size = m.map(Math.abs);
+    const axis = size.indexOf(Math.max(...size));
+    kind[t] = -1 - axis * 2 - (m[axis] > 0 ? 1 : 0);
+  }
   const chartOf = new Int32Array(T).fill(-1);
   const charts = [];
   for (let first = 0; first < T; first++) {
@@ -153,7 +237,7 @@ export function paint({ positions, normals, indices }, views, { cam, trig }, gri
     for (let k = 0; k < triangles.length; k++) {
       for (let c = 0; c < 3; c++) {
         const o = neighbour[triangles[k] * 3 + c];
-        if (o >= 0 && chartOf[o] < 0 && label[o] === label[first]) {
+        if (o >= 0 && chartOf[o] < 0 && kind[o] === kind[first]) {
           chartOf[o] = id;
           triangles.push(o);
         }
@@ -192,7 +276,24 @@ export function paint({ positions, normals, indices }, views, { cam, trig }, gri
     const count = chart.vertices.length;
     chart.uv = new Float32Array(count * 2);
     chart.delta = new Float32Array(count * 3);
-    if (chart.view < 0) continue;
+    if (chart.view < 0) {
+      // No photo: lay it out flat, small, and colour it by its corners alone.
+      const facing = [0, 1, 2].map((k) => chart.vertices.reduce((sum, v) => sum + Math.abs(normals[v * 3 + k]), 0));
+      const flat = [0, 1, 2].filter((k) => k !== facing.indexOf(Math.max(...facing)));
+      const values = flat.map((k) => chart.vertices.map((v) => positions[v * 3 + k]));
+      const low = values.map((list) => list.reduce((m, v) => Math.min(m, v), Infinity));
+      const wide = values.map((list, d) => list.reduce((m, v) => Math.max(m, v), -Infinity) - low[d]);
+      const density = Math.min(1 / step, 96 / Math.max(...wide, 1e-9));
+      chart.vertices.forEach((v, l) => {
+        for (let d = 0; d < 2; d++) chart.uv[l * 2 + d] = (values[d][l] - low[d]) * density;
+        for (let k = 0; k < 3; k++) chart.delta[l * 3 + k] = tone[v * 3 + k];
+      });
+      chart.u0 = 0;
+      chart.v0 = 0;
+      chart.w = wide[0] * density;
+      chart.h = wide[1] * density;
+      continue;
+    }
     const { tex } = views[chart.view];
     chart.u0 = Infinity;
     chart.v0 = Infinity;
@@ -262,56 +363,45 @@ export function paint({ positions, normals, indices }, views, { cam, trig }, gri
 
   const atlas = new Uint8ClampedArray(ATLAS_WIDTH * height * 4);
   const outUv = new Float32Array((outPositions.length / 3) * 2);
-  // Colour for places no photo shows (the underside): that of the seen vertices
-  // nearest in height, taken as one plain tone per patch.
-  const plain = (chart) => {
-    const total = [0, 0, 0, 0];
-    for (const v of chart.vertices) for (let k = 0; k < 4; k++) total[k] += sums[v * 4 + k];
-    if (total[3]) return total.slice(0, 3).map((c) => c / total[3]);
-    return [128, 128, 128];
-  };
   for (const chart of charts) {
     const xy = new Float32Array(chart.uv.length);
-    if (chart.view < 0) {
-      const tone = plain(chart);
-      for (let dy = -1; dy <= 1; dy++) {
-        for (let dx = -1; dx <= 1; dx++) {
-          atlas.set([...tone, 255], ((chart.y + dy) * ATLAS_WIDTH + chart.x + dx) * 4);
-        }
-      }
-      for (let l = 0; l < chart.vertices.length; l++) {
-        xy[l * 2] = chart.x + 0.5;
-        xy[l * 2 + 1] = chart.y + 0.5;
-      }
-    } else {
-      const { tex } = views[chart.view];
-      const scale = tex.scale * shrink;
-      for (let l = 0; l < chart.vertices.length; l++) {
-        xy[l * 2] = chart.x + (chart.uv[l * 2] - chart.u0) * scale;
-        xy[l * 2 + 1] = chart.y + (chart.uv[l * 2 + 1] - chart.v0) * scale;
-      }
-      for (let i = 0; i < chart.index.length; i += 3) {
-        const [a, b, c] = [chart.index[i], chart.index[i + 1], chart.index[i + 2]];
-        const [ax, ay, bx, by, cx, cy] = [xy[a * 2], xy[a * 2 + 1], xy[b * 2], xy[b * 2 + 1], xy[c * 2], xy[c * 2 + 1]];
-        const area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
-        if (Math.abs(area) < 1e-6) continue;
-        for (let y = Math.floor(Math.min(ay, by, cy) - 0.5); y <= Math.max(ay, by, cy); y++) {
-          for (let x = Math.floor(Math.min(ax, bx, cx) - 0.5); x <= Math.max(ax, bx, cx); x++) {
-            const px = x + 0.5;
-            const py = y + 0.5;
-            const wb = ((px - ax) * (cy - ay) - (py - ay) * (cx - ax)) / area;
-            const wc = ((bx - ax) * (py - ay) - (by - ay) * (px - ax)) / area;
-            const wa = 1 - wb - wc;
-            if (wa < -1e-3 || wb < -1e-3 || wc < -1e-3) continue;
-            readPhoto(tex, (px - chart.x) / scale + chart.u0, (py - chart.y) / scale + chart.v0, rgb);
-            const o = (y * ATLAS_WIDTH + x) * 4;
-            for (let k = 0; k < 3; k++) {
-              atlas[o + k] = rgb[k] + wa * chart.delta[a * 3 + k] + wb * chart.delta[b * 3 + k] + wc * chart.delta[c * 3 + k];
-            }
-            atlas[o + 3] = 255;
+    const tex = views[chart.view]?.tex;
+    const scale = (tex?.scale ?? 1) * shrink;
+    for (let l = 0; l < chart.vertices.length; l++) {
+      xy[l * 2] = chart.x + (chart.uv[l * 2] - chart.u0) * scale;
+      xy[l * 2 + 1] = chart.y + (chart.uv[l * 2 + 1] - chart.v0) * scale;
+    }
+    for (let i = 0; i < chart.index.length; i += 3) {
+      const [a, b, c] = [chart.index[i], chart.index[i + 1], chart.index[i + 2]];
+      const [ax, ay, bx, by, cx, cy] = [xy[a * 2], xy[a * 2 + 1], xy[b * 2], xy[b * 2 + 1], xy[c * 2], xy[c * 2 + 1]];
+      const area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+      if (Math.abs(area) < 1e-6) continue;
+      for (let y = Math.floor(Math.min(ay, by, cy) - 0.5); y <= Math.max(ay, by, cy); y++) {
+        for (let x = Math.floor(Math.min(ax, bx, cx) - 0.5); x <= Math.max(ax, bx, cx); x++) {
+          const px = x + 0.5;
+          const py = y + 0.5;
+          const wb = ((px - ax) * (cy - ay) - (py - ay) * (cx - ax)) / area;
+          const wc = ((bx - ax) * (py - ay) - (by - ay) * (px - ax)) / area;
+          const wa = 1 - wb - wc;
+          if (wa < -1e-3 || wb < -1e-3 || wc < -1e-3) continue;
+          if (!tex) rgb.fill(0);
+          else readPhoto(tex, (px - chart.x) / scale + chart.u0, (py - chart.y) / scale + chart.v0, rgb);
+          const o = (y * ATLAS_WIDTH + x) * 4;
+          for (let k = 0; k < 3; k++) {
+            atlas[o + k] = rgb[k] + wa * chart.delta[a * 3 + k] + wb * chart.delta[b * 3 + k] + wc * chart.delta[c * 3 + k];
           }
+          atlas[o + 3] = 255;
         }
       }
+    }
+    // Triangles thinner than a pixel leave gaps: make sure every corner has colour.
+    for (let l = 0; l < chart.vertices.length; l++) {
+      const o = ((xy[l * 2 + 1] | 0) * ATLAS_WIDTH + (xy[l * 2] | 0)) * 4;
+      if (atlas[o + 3]) continue;
+      if (tex) readPhoto(tex, chart.uv[l * 2], chart.uv[l * 2 + 1], rgb);
+      else rgb.fill(0);
+      for (let k = 0; k < 3; k++) atlas[o + k] = rgb[k] + chart.delta[l * 3 + k];
+      atlas[o + 3] = 255;
     }
     for (let l = 0; l < chart.vertices.length; l++) {
       outUv[(chart.first + l) * 2] = xy[l * 2] / ATLAS_WIDTH;

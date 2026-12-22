@@ -25,7 +25,8 @@
       <div id="viewer"></div>
       <p class="quiet">Ein Finger dreht, zwei Finger zoomen.</p>
       <p id="report"></p>
-      <button id="save" class="primary wide">Modell teilen oder speichern</button>
+      <button id="video-share" class="primary wide">Drehvideo machen und teilen</button>
+      <button id="save" class="wide">3D-Datei teilen oder speichern</button>
     </section>
 
     <section>
@@ -44,7 +45,7 @@
           <li>Stelle den Gegenstand in die Mitte und nimm die Hand weg: Es piept, das Foto ist gemacht.</li>
           <li>Drehe den Teller immer in dieselbe Richtung ein Stück weiter, bis er einmal ganz herum ist. Die Schritte müssen nur ungefähr gleich sein.</li>
         </ol>
-        <p>Gut geeignet: matte, bunte Dinge. Schlecht: Glas, Spiegelndes, sehr Dünnes. Vertiefungen, etwa das Innere einer Tasse, werden ausgefüllt.</p>
+        <p>Gut geeignet: matte, bunte Dinge. Schlecht: Glas, Spiegelndes, sehr Dünnes. Bei Tassen und Schalen wähle „Innen hohl“; die Wandstärke ist geschätzt. Andere Vertiefungen werden ausgefüllt.</p>
       </details>
       <p id="status" role="status"></p>
       <div id="thumbs"></div>
@@ -54,7 +55,17 @@
       <canvas id="preview"></canvas>
       <p class="quiet">Der Gegenstand soll farbig sein, alles andere dunkel. Tippe oben auf ein Foto, um es zu prüfen.</p>
       <label class="field">Umriss: weniger ↔ mehr <input id="sensitivity" type="range" min="-1.5" max="1.5" step="0.1" value="0"></label>
-      <label class="check"><input id="flatTop" type="checkbox"> Oben flach (Tasse, Dose, Schachtel)</label>
+      <label class="field">Innen hohl (Tasse, Schale, Vase)
+        <select id="hollow"><option value="0" selected>Nein</option><option value="0.03">Ja, dünne Wand</option><option value="0.045">Ja, normale Wand</option><option value="0.09">Ja, dicke Wand</option></select>
+      </label>
+      <label class="check"><input id="flatTop" type="checkbox"> Oben flach (Dose, Schachtel)</label>
+      <div id="second">
+        <p><b>Tipp:</b> Eine zweite Runde schräg von oben zeigt auch die Oberseite und macht die Form genauer.</p>
+        <div class="buttons">
+          <button id="second2">Runde von oben aufnehmen</button>
+          <label class="button">Fotos wählen<input id="files2" type="file" accept="image/*" multiple hidden></label>
+        </div>
+      </div>
       <details>
         <summary>Mehr Einstellungen</summary>
         <label class="check"><input id="flatBottom" type="checkbox" checked> Unten flach</label>
@@ -67,7 +78,7 @@
         <label class="field">Handy-Zoom bei der Aufnahme
           <select id="zoom"><option value="67">1×</option><option value="37" selected>2× (besser)</option></select>
         </label>
-        <label class="button">Foto ohne Gegenstand wählen<input id="bgfile" type="file" accept="image/*" hidden></label>
+        <label class="button">Foto ohne Gegenstand wählen (zur angezeigten Runde)<input id="bgfile" type="file" accept="image/*" hidden></label>
       </details>
       <button id="build" class="primary wide">3D-Modell erstellen</button>
       <progress id="progress" max="1" hidden></progress>
@@ -97,6 +108,14 @@
         <button id="undo">Letztes löschen</button>
         <button id="done">Fertig</button>
       </div>
+    </div>
+  </dialog>
+
+  <dialog id="clipBox">
+    <video id="clip" playsinline muted loop autoplay controls></video>
+    <div class="panel one">
+      <button id="clipSend" class="primary wide">Video teilen oder speichern</button>
+      <button id="clipClose" class="wide">Schließen</button>
     </div>
   </dialog>
 

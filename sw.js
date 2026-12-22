@@ -1,10 +1,10 @@
 // Lets the installed app start without internet. Online, the newest version is
 // always used; the stored copy is only the fallback.
 const PREFIX = 'photo-to-3d-';
-const CACHE = `${PREFIX}2`;
+const CACHE = `${PREFIX}3`;
 const FILES = [
   './', 'style.css', 'manifest.webmanifest',
-  'js/app.js', 'js/calibrate.js', 'js/capture.js', 'js/carve.js', 'js/demo.js', 'js/geometry.js', 'js/glb.js',
+  'js/align.js', 'js/app.js', 'js/calibrate.js', 'js/capture.js', 'js/carve.js', 'js/demo.js', 'js/geometry.js', 'js/glb.js',
   'js/install.js', 'js/pattern.js', 'js/segment.js', 'js/store.js', 'js/texture.js', 'js/viewer.js', 'js/worker.js',
   'vendor/controls/OrbitControls.js', 'vendor/loaders/GLTFLoader.js',
   'vendor/utils/BufferGeometryUtils.js', 'vendor/utils/SkeletonUtils.js',

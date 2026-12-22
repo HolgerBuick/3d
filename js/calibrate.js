@@ -5,7 +5,7 @@
 // touch the object, so somewhere along it there is a point that lies inside the
 // outlines of all other photos. How far this is violated, in pixels, is the
 // error that gets minimised.
-import { makeCamera, project, ray } from './geometry.js';
+import { makeCamera, photoMatrix, ray } from './geometry.js';
 
 const CAP = 10; // pixels; a hopeless ray counts no more than this
 const RAYS = 32; // per photo
@@ -64,7 +64,7 @@ export function sample(img, width, height, u, v) {
   );
 }
 
-function outlinePoints(mask, width, height) {
+export function outlinePoints(mask, width, height) {
   const all = [];
   for (let y = 1; y < height - 1; y++) {
     for (let x = 1; x < width - 1; x++) {
@@ -104,9 +104,9 @@ export function calibrate(views, box, hint, progress = () => {}, known = null) {
   const anglesOf = (p) => Array.from({ length: n }, (_, i) => p.direction * ((2 * Math.PI * p.span * i) / n + p.offsets[i]));
 
   // Mean error in pixels of the outline rays of photo i.
-  const out = [0, 0, 0];
+  let last = 0;
   const direction = [0, 0];
-  const viewError = (cam, trig, i, half, every) => {
+  const viewError = ({ cam, trig, P }, i, half, every) => {
     const points = outlines[i];
     if (!points.length) return CAP;
     const [si, ci] = trig[i];
@@ -121,15 +121,25 @@ export function calibrate(views, box, hint, progress = () => {}, known = null) {
         const wz = 1 - t;
         const x = ci * wx - si * wz;
         const z = si * wx + ci * wz;
+        // The photo that rejected the previous point often rejects this one too.
         let low = 0;
-        for (let step = 1; step < n; step++) {
+        for (let step = 0; step < n; step++) {
           // Jump around the circle: photos at right angles reject soonest.
-          const j = (i + step * jump) % n;
-          project(cam, trig[j][0], trig[j][1], x, wy, z, out);
-          const v = sample(views[j].sdf, width, height, out[0], out[1]);
+          const j = step ? (i + step * jump) % n : last;
+          if (j === i) continue;
+          const m = P[j];
+          const w = m[8] * x + m[9] * wy + m[10] * z + m[11];
+          const v = sample(
+            views[j].sdf, width, height,
+            (m[0] * x + m[1] * wy + m[2] * z + m[3]) / w,
+            (m[4] * x + m[5] * wy + m[6] * z + m[7]) / w,
+          );
           if (v < low) {
             low = v;
-            if (low <= best) return false;
+            if (low <= best) {
+              last = j;
+              return false;
+            }
           }
         }
         best = low;
@@ -154,10 +164,11 @@ export function calibrate(views, box, hint, progress = () => {}, known = null) {
   let jump = Math.max(1, Math.round(n / 4));
   while (gcd(jump, n) !== 1) jump++;
 
-  const setup = (p) => ({
-    cam: makeCamera({ width, height, ...p }),
-    trig: anglesOf(p).map((a) => [Math.sin(a), Math.cos(a)]),
-  });
+  const setup = (p) => {
+    const cam = makeCamera({ width, height, ...p });
+    const trig = anglesOf(p).map((a) => [Math.sin(a), Math.cos(a)]);
+    return { cam, trig, P: trig.map((t) => photoMatrix(cam, t)) };
+  };
   const prior = (p) =>
     0.05 *
     (((p.elevation - hint.elevation) / (hint.elevationSure ? 2 : 12)) ** 2 +
@@ -165,14 +176,14 @@ export function calibrate(views, box, hint, progress = () => {}, known = null) {
       (p.roll / 3) ** 2 +
       ((p.span - 1) / 0.08) ** 2);
   const error = (p, every = 2) => {
-    const { cam, trig } = setup(p);
+    const now = setup(p);
     const half = reach(p);
     let sum = 0;
-    for (let i = 0; i < n; i++) sum += viewError(cam, trig, i, half, every);
+    for (let i = 0; i < n; i++) sum += viewError(now, i, half, every);
     return sum / n + prior(p);
   };
 
-  const limits = { elevation: [-10, 65], roll: [-8, 8], span: [0.75, 1.25], fovLong: [20, 85], axisU: [0, width] };
+  const limits = { elevation: [-10, 75], roll: [-8, 8], span: [0.75, 1.25], fovLong: [20, 85], axisU: [0, width] };
   const refineGlobal = (p, steps, rounds) => {
     let best = error(p);
     for (let r = 0; r < rounds; r++) {
@@ -234,10 +245,10 @@ export function calibrate(views, box, hint, progress = () => {}, known = null) {
   };
 
   const finish = (p) => {
-    const { cam, trig } = setup(p);
+    const now = setup(p);
     const half = reach(p);
-    const errors = views.map((_, i) => viewError(cam, trig, i, half, 1));
-    return { cam, trig, errors, parameters: { ...p, total: error(p, 1) } };
+    const errors = views.map((_, i) => viewError(now, i, half, 1));
+    return { cam: now.cam, trig: now.trig, errors, parameters: { ...p, total: error(p, 1) } };
   };
 
   // Second pass, once the turns between photos are known from the pattern.
@@ -268,7 +279,7 @@ export function calibrate(views, box, hint, progress = () => {}, known = null) {
   const directions = hint.direction ? [hint.direction] : [1, -1];
   const results = directions.map((sign, d) => {
     const base = { ...start, direction: sign, offsets: new Array(n).fill(0) };
-    const tilts = hint.elevationSure ? [hint.elevation] : [hint.elevation, 3, 12, 22, 32, 42];
+    const tilts = hint.elevationSure ? [hint.elevation] : [hint.elevation, 3, 12, 22, 32, 42, 54];
     let p = tilts.map((elevation) => ({ ...base, elevation })).map((q) => [error(q), q]).sort((a, b) => a[0] - b[0])[0][1];
     p = refineGlobal(p, { elevation: 4, axisU: 4, roll: 1, span: 0.03 }, 5);
     progress((0.15 * (d + 1)) / directions.length);

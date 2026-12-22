@@ -7,9 +7,9 @@ import { project } from './geometry.js';
 function brightness({ tex, mask, width, height, box }) {
   const sum = new Float32Array(width * height);
   const hits = new Uint16Array(width * height);
-  for (let y = 0; y < tex.height; y++) {
+  for (let y = 0; y < tex.height; y += 1 + (tex.scale > 1.9)) {
     const yy = Math.min(height - 1, (tex.y + y / tex.scale) | 0);
-    for (let x = 0; x < tex.width; x++) {
+    for (let x = 0; x < tex.width; x += 1 + (tex.scale > 1.9)) {
       const i = yy * width + Math.min(width - 1, (tex.x + x / tex.scale) | 0);
       if (!mask[i]) continue;
       const k = (y * tex.width + x) * 4;
@@ -88,8 +88,12 @@ export function measureTurns(views, { cam, trig, parameters: { direction } }, sh
   // Which surface points can be seen, for every 5 degrees of turning.
   const BINS = 72;
   const { field, size, origin, step: cell } = grid;
-  const picked = [];
+  let picked = [];
   for (let v = 0; v < positions.length; v += skip) picked.push(v);
+  // The upper and lower ends of an outline model are guesswork (a cup's opening
+  // looks like a lid): rely on the sides if there is enough of them.
+  const sides = picked.filter((v) => Math.abs(normals[v + 1]) < 0.6);
+  if (sides.length > 400) picked = sides;
   const visible = Array.from({ length: BINS }, (_, b) => {
     const s = Math.sin((b * 2 * Math.PI) / BINS);
     const c = Math.cos((b * 2 * Math.PI) / BINS);

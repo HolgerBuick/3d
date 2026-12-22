@@ -33,45 +33,66 @@ function pattern() {
   return texture;
 }
 
-export function demoPhotos({ count = 24, width = 960, height = 1280, elevation = 17, fovLong = 37, roll = 1.5 } = {}) {
+// Outer wall (with pattern), rim, inside and floor of an open mug.
+function mug() {
+  const group = new THREE.Group();
+  const paint = (options) => new THREE.MeshLambertMaterial(options);
+  const ring = (points, material) => group.add(new THREE.Mesh(new THREE.LatheGeometry(points.map(([r, y]) => new THREE.Vector2(r, y)), 128), material));
+  group.add(new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.085, 0.22, 128, 1, true), paint({ map: pattern() })));
+  ring([[0, -0.11], [0.085, -0.11]], paint({ color: 0xc0392b, side: THREE.DoubleSide }));
+  ring([[0.1, 0.11], [0.092, 0.11]], paint({ color: 0xfff3d6, side: THREE.DoubleSide }));
+  ring([[0.092, 0.11], [0.078, -0.095], [0, -0.095]], paint({ color: 0xf4c95d, side: THREE.DoubleSide }));
+  const handle = new THREE.Mesh(new THREE.TorusGeometry(0.06, 0.018, 24, 64, Math.PI), paint({ color: 0x1e8449 }));
+  handle.rotation.z = -Math.PI / 2;
+  handle.position.set(0.088, 0, 0);
+  group.add(handle);
+  return group;
+}
+
+// Two rounds: one from the side, one from further up. In between the mug was put
+// down again, slightly off centre and turned.
+export function demoPhotos({ counts = [24, 16], width = 960, height = 1280 } = {}) {
   const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
   renderer.setSize(width, height, false);
-  const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0xaebfca);
-  scene.add(new THREE.AmbientLight(0xffffff, 2.2));
-  const lamp = new THREE.DirectionalLight(0xffffff, 1.2);
-  lamp.position.set(0.5, 1, 1);
-  scene.add(lamp);
+  const fovLong = 37;
+  const plans = [
+    { elevation: 17, roll: 1.5, distance: 1, start: 0, place: [0, 0], aim: 0.012 },
+    { elevation: 46, roll: -1, distance: 1.12, start: 1.9, place: [0.015, -0.01], aim: -0.008 },
+  ];
+  const rounds = plans.slice(0, counts.length).map(({ elevation, roll, distance, start, place, aim }, r) => {
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0xaebfca);
+    scene.add(new THREE.AmbientLight(0xffffff, 2.2));
+    const lamp = new THREE.DirectionalLight(0xffffff, 1.2);
+    lamp.position.set(0.5, 1, 1);
+    scene.add(lamp);
+    const object = mug();
+    object.position.set(place[0], 0, place[1]);
+    const table = new THREE.Group();
+    table.add(object);
+    const view = makeCamera({ width, height, fovLong, elevation });
+    const fovY = (2 * Math.atan(height / 2 / view.focal) * 180) / Math.PI;
+    const camera = new THREE.PerspectiveCamera(fovY, width / height, 0.05, 10);
+    camera.rotation.set((-elevation * Math.PI) / 180, 0, (roll * Math.PI) / 180, 'XYZ');
+    table.position.set(aim, view.originY * distance, -distance);
+    scene.add(table);
 
-  const object = new THREE.Group();
-  const paint = (options) => new THREE.MeshLambertMaterial(options);
-  const cap = paint({ color: 0xc0392b });
-  object.add(new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.085, 0.22, 96), [paint({ map: pattern() }), cap, cap]));
-  const handle = new THREE.Mesh(new THREE.TorusGeometry(0.06, 0.018, 24, 64), paint({ color: 0x1e8449 }));
-  handle.position.x = 0.14;
-  object.add(handle);
-
-  const view = makeCamera({ width, height, fovLong, elevation });
-  const fovY = (2 * Math.atan(height / 2 / view.focal) * 180) / Math.PI;
-  const camera = new THREE.PerspectiveCamera(fovY, width / height, 0.05, 10);
-  camera.rotation.set((-elevation * Math.PI) / 180, 0, (roll * Math.PI) / 180, 'XYZ');
-  object.position.set(0.012, view.originY, -1);
-  scene.add(object);
-
-  const shoot = () => {
-    renderer.render(scene, camera);
-    return renderer.domElement.toDataURL('image/jpeg', 0.93);
-  };
-  object.visible = false;
-  const background = shoot();
-  object.visible = true;
-  const photos = [];
-  for (let i = 0; i < count; i++) {
-    const uneven = 0.3 * Math.sin(i * 2.4) + 0.12 * Math.sin(i * 5.1);
-    object.rotation.y = (2 * Math.PI * (i + uneven)) / count;
-    photos.push(shoot());
-  }
+    const shoot = () => {
+      renderer.render(scene, camera);
+      return renderer.domElement.toDataURL('image/jpeg', 0.93);
+    };
+    table.visible = false;
+    const background = shoot();
+    table.visible = true;
+    const photos = [];
+    for (let i = 0; i < counts[r]; i++) {
+      const uneven = 0.3 * Math.sin(i * 2.4) + 0.12 * Math.sin(i * 5.1);
+      table.rotation.y = start + (2 * Math.PI * (i + uneven)) / counts[r];
+      photos.push(shoot());
+    }
+    return { photos, background, fovLong };
+  });
   renderer.dispose();
   renderer.forceContextLoss();
-  return { photos, background, fovLong };
+  return rounds;
 }

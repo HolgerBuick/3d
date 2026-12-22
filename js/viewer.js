@@ -40,7 +40,9 @@ export function createViewer(container) {
   scene.add(shadow);
 
   let current = null;
+  let recording = false;
   const resize = () => {
+    if (recording) return;
     const { clientWidth: w, clientHeight: h } = container;
     if (!w || !h) return;
     renderer.setSize(w, h, false);
@@ -49,7 +51,7 @@ export function createViewer(container) {
   };
   new ResizeObserver(resize).observe(container);
   renderer.setAnimationLoop(() => {
-    if (!container.clientWidth) return;
+    if (!container.clientWidth || recording) return;
     controls.update();
     renderer.render(scene, camera);
   });
@@ -88,6 +90,60 @@ export function createViewer(container) {
       controls.target.set(0, 0, 0);
       camera.position.set(0, far * 0.28, far * 0.96);
       controls.autoRotate = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+    },
+    // Films one full turn, seen from the current height and distance.
+    async record(progress, { side = 720, seconds = 6 } = {}) {
+      const type = ['video/mp4;codecs=avc1.42E01F', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm'].find((t) => MediaRecorder.isTypeSupported(t));
+      if (!type) throw new Error('no video format');
+      const offset = camera.position.clone().sub(controls.target);
+      const start = new THREE.Spherical().setFromVector3(offset);
+      const portrait = Math.min(1, camera.aspect);
+      recording = true;
+      const ratio = renderer.getPixelRatio();
+      try {
+        renderer.setPixelRatio(1);
+        renderer.setSize(side, side, false);
+        camera.aspect = 1;
+        camera.updateProjectionMatrix();
+        scene.background = new THREE.Color(0xe3e8f1);
+        // A square picture is wider than the phone's view: move in accordingly.
+        const at = new THREE.Spherical(Math.max(1.9, start.radius * portrait), start.phi, start.theta);
+        const draw = (turn) => {
+          at.theta = start.theta + turn * 2 * Math.PI;
+          camera.position.setFromSpherical(at).add(controls.target);
+          camera.lookAt(controls.target);
+          renderer.render(scene, camera);
+        };
+        draw(0);
+        const recorder = new MediaRecorder(renderer.domElement.captureStream(30), { mimeType: type, videoBitsPerSecond: 5e6 });
+        const parts = [];
+        recorder.ondataavailable = (e) => e.data.size && parts.push(e.data);
+        const stopped = new Promise((resolve, reject) => {
+          recorder.onstop = resolve;
+          recorder.onerror = () => reject(new Error('recording failed'));
+        });
+        recorder.start();
+        const begun = performance.now();
+        await new Promise((resolve) => {
+          const frame = () => {
+            const f = Math.min(1, (performance.now() - begun) / (seconds * 1000));
+            draw(f);
+            progress(f);
+            if (f < 1) requestAnimationFrame(frame);
+            else resolve();
+          };
+          frame();
+        });
+        recorder.stop();
+        await stopped;
+        return new Blob(parts, { type });
+      } finally {
+        recording = false;
+        scene.background = null;
+        renderer.setPixelRatio(ratio);
+        camera.position.copy(offset).add(controls.target);
+        resize();
+      }
     },
     // Small picture of the current view.
     snapshot(side = 240) {

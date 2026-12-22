@@ -1,11 +1,13 @@
 // Lets the installed app start without internet. Online, the newest version is
 // always used; the stored copy is only the fallback.
 const PREFIX = 'photo-to-3d-';
-const CACHE = `${PREFIX}3`;
+const CACHE = `${PREFIX}4`;
+// The object recognition is large and never changes: fetched once, kept for good.
+const VISION = `${PREFIX}vision-1`;
 const FILES = [
   './', 'style.css', 'manifest.webmanifest',
   'js/align.js', 'js/app.js', 'js/calibrate.js', 'js/capture.js', 'js/carve.js', 'js/demo.js', 'js/geometry.js', 'js/glb.js',
-  'js/install.js', 'js/pattern.js', 'js/segment.js', 'js/store.js', 'js/texture.js', 'js/viewer.js', 'js/worker.js',
+  'js/install.js', 'js/pattern.js', 'js/recognise.js', 'js/segment.js', 'js/store.js', 'js/texture.js', 'js/viewer.js', 'js/worker.js',
   'vendor/controls/OrbitControls.js', 'vendor/loaders/GLTFLoader.js',
   'vendor/utils/BufferGeometryUtils.js', 'vendor/utils/SkeletonUtils.js',
   'vendor/three.core.js', 'vendor/three.module.js',
@@ -19,12 +21,20 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k.startsWith(PREFIX) && k !== CACHE).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((k) => k.startsWith(PREFIX) && k !== CACHE && k !== VISION).map((k) => caches.delete(k))))
       .then(() => self.clients.claim()),
   );
 });
 
 async function answer(request) {
+  if (request.url.includes('/vendor/vision/')) {
+    const store = await caches.open(VISION);
+    const kept = await store.match(request);
+    if (kept) return kept;
+    const response = await fetch(request);
+    if (response.ok) await store.put(request, response.clone());
+    return response;
+  }
   const cache = await caches.open(CACHE);
   try {
     const response = await fetch(request);

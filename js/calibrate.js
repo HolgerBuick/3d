@@ -177,13 +177,16 @@ export function calibrate(views, box, hint, progress = () => {}, known = null) {
       ((p.span - 1) / 0.08) ** 2);
   const error = (p, every = 2) => {
     const now = setup(p);
+    // Every row of the outlines must be able to meet the turning axis at all.
+    const { cam } = now;
+    for (const v of [box.v0, box.v1]) if (cam.cos - ((v - cam.cy) / cam.focal) * cam.sin < 0.2) return 1e3;
     const half = reach(p);
     let sum = 0;
     for (let i = 0; i < n; i++) sum += viewError(now, i, half, every);
     return sum / n + prior(p);
   };
 
-  const limits = { elevation: [-10, 75], roll: [-8, 8], span: [0.75, 1.25], fovLong: [20, 85], axisU: [0, width] };
+  const limits = { elevation: [-10, 75], roll: [-8, 8], span: [0.75, 1.25], fovLong: [9, 85], axisU: [0, width] };
   const refineGlobal = (p, steps, rounds) => {
     let best = error(p);
     for (let r = 0; r < rounds; r++) {
@@ -271,6 +274,9 @@ export function calibrate(views, box, hint, progress = () => {}, known = null) {
         p = { ...p, span: 1, offsets: offsets.map((o) => o - mean + old) };
       }
     }
+    // Perhaps the steps were simply even, and the first pass got lost in details.
+    const even = refineGlobal({ ...p, span: 1, offsets: new Array(n).fill(0) }, { elevation: 1, axisU: 1, roll: 0.2, fovLong: 3 }, 4);
+    if (error(even) < error(p)) p = even;
     p = polishAngles(p, spacing * 0.04, 5, 2, progress, turns);
     p = refineGlobal(p, { elevation: 0.5, axisU: 0.5, roll: 0.2, fovLong: 1 }, 3);
     return finish(p);

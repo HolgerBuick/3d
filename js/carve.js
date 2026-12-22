@@ -19,15 +19,19 @@ function unionBox(views) {
   return box;
 }
 
+const MISMATCH =
+  'Die Fotos passen nicht zusammen. Bitte prüfe die Umrisse. Wichtig: Das Handy muss fest stehen und nur der Gegenstand wird gedreht, einmal ganz herum.';
+
 // The part of space that can contain the object.
 function bounds(cam, box, axisU) {
   const wide = Math.max(axisU - box.u0, box.u1 - axisU);
   const radius = Math.min(0.9, (wide / cam.focal / cam.cos) * 1.15);
   const slack = radius * Math.abs(cam.sin / cam.cos) + radius * 0.15 + 0.02;
-  return {
-    min: [-radius, axisHeightAtRow(cam, box.v1) - slack, -radius],
-    max: [radius, axisHeightAtRow(cam, box.v0) + slack, radius],
-  };
+  const min = [-radius, axisHeightAtRow(cam, box.v1) - slack, -radius];
+  const max = [radius, axisHeightAtRow(cam, box.v0) + slack, radius];
+  const height = max[1] - min[1];
+  if (!(radius > 0 && height > 0 && height < 6)) throw new Error(MISMATCH);
+  return { min, max };
 }
 
 // field: 0 = outside, 1 = inside, 0.5 = on the surface.
@@ -395,7 +399,7 @@ export function combine(read, options, progress = () => {}) {
   progress('Die Oberfläche entsteht', 0.78);
   const shape = mesh(grid);
   if (!shape.indices.length) {
-    throw new Error('Die Umrisse passen nicht zusammen. Bitte Umrisse prüfen und auf eine volle Drehung achten.');
+    throw new Error(MISMATCH);
   }
   smooth(shape);
   shape.normals = normals(shape);

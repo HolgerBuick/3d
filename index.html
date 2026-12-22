@@ -39,11 +39,11 @@
       <details>
         <summary>So gelingt es</summary>
         <ol>
-          <li>Stelle einen <b>runden</b> Teller vor einen einfarbigen Hintergrund. Der Gegenstand sollte eine andere Farbe haben.</li>
+          <li>Das Handy bleibt stehen, der <b>Gegenstand dreht sich</b>. Laufe nicht mit dem Handy um ihn herum.</li>
           <li>Lehne das Handy so an, dass es <b>nicht wackelt</b>, etwas höher als der Gegenstand.</li>
-          <li>Das erste Foto zeigt den Teller <b>ohne</b> Gegenstand.</li>
-          <li>Stelle den Gegenstand in die Mitte und nimm die Hand weg: Es piept, das Foto ist gemacht.</li>
-          <li>Drehe den Teller immer in dieselbe Richtung ein Stück weiter, bis er einmal ganz herum ist. Die Schritte müssen nur ungefähr gleich sein.</li>
+          <li>Stelle den Gegenstand auf einen Teller in die Bildmitte und mache das erste Foto.</li>
+          <li>Drehe den Teller ein Stück weiter und nimm die Hand weg: Es piept, das nächste Foto ist gemacht.</li>
+          <li>Immer in dieselbe Richtung, bis er einmal ganz herum ist. Die Schritte müssen nur ungefähr gleich sein.</li>
         </ol>
         <p>Gut geeignet: matte, bunte Dinge. Schlecht: Glas, Spiegelndes, sehr Dünnes. Bei Tassen und Schalen wähle „Innen hohl“; die Wandstärke ist geschätzt. Andere Vertiefungen werden ausgefüllt.</p>
       </details>
@@ -53,7 +53,7 @@
 
     <section id="settings" hidden>
       <canvas id="preview"></canvas>
-      <p class="quiet">Der Gegenstand soll farbig sein, alles andere dunkel. Tippe oben auf ein Foto, um es zu prüfen.</p>
+      <p id="previewNote" class="quiet" role="status"></p>
       <label class="field">Umriss: weniger ↔ mehr <input id="sensitivity" type="range" min="-1.5" max="1.5" step="0.1" value="0"></label>
       <label class="field">Innen hohl (Tasse, Schale, Vase)
         <select id="hollow"><option value="0" selected>Nein</option><option value="0.03">Ja, dünne Wand</option><option value="0.045">Ja, normale Wand</option><option value="0.09">Ja, dicke Wand</option></select>
@@ -78,6 +78,9 @@
         <label class="field">Handy-Zoom bei der Aufnahme
           <select id="zoom"><option value="67">1×</option><option value="37" selected>2× (besser)</option></select>
         </label>
+        <label class="field">Gegenstand erkennen
+          <select id="method"><option value="smart" selected>Mit KI auf dem Handy</option><option value="plain">Durch Vergleich mit dem Hintergrund</option></select>
+        </label>
         <label class="button">Foto ohne Gegenstand wählen (zur angezeigten Runde)<input id="bgfile" type="file" accept="image/*" hidden></label>
       </details>
       <button id="build" class="primary wide">3D-Modell erstellen</button>
@@ -95,6 +98,7 @@
 
   <dialog id="capture">
     <video id="video" playsinline muted></video>
+    <div id="target"></div>
     <div id="flash"></div>
     <div class="panel">
       <div id="ring" role="img" aria-label="Fortschritt"><span id="ringText"></span></div>

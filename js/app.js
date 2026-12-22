@@ -1,7 +1,8 @@
-import { segment, boundingBox } from './segment.js';
+import { segment, outline, complete, boundingBox } from './segment.js';
 import { createViewer } from './viewer.js';
 import { demoPhotos } from './demo.js';
 import { toGlb } from './glb.js';
+import { recognise, loadRecogniser } from './recognise.js';
 import { watchForStillness, beep } from './capture.js';
 import { saveModel, listModels, deleteModel } from './store.js';
 
@@ -11,7 +12,8 @@ const PHOTO_SIDE = 1600; // longest side of the copy used for the surface
 
 // Up to two full turns, the second from further up. Each:
 //   photos: [{ width, height, rgba, blob, url }], background: photo or null,
-//   tilt: degrees the camera looked down, or null if unknown
+//   tilt: degrees the camera looked down, or null if unknown,
+//   point: where in the picture the object is, 0..1
 let rounds = [];
 let round = null; // the one being photographed or inspected
 let selected = 0; // photo within `round`
@@ -55,22 +57,103 @@ async function load(source) {
 
 const sameSize = (a, b) => a.width === b.width && a.height === b.height;
 
-function mask(photo, { background } = round) {
-  const bg = background && sameSize(background, photo) ? background.rgba : null;
-  return segment(photo.rgba, bg, photo.width, photo.height, Number($('sensitivity').value));
+const smart = (r = round) => $('method').value === 'smart' && !r?.example;
+
+// Finds the object in a photo; the result is kept with the photo.
+async function study(photo, r) {
+  if (!smart(r) || photo.sure) return;
+  try {
+    photo.sure = await recognise(photo, r.point);
+  } catch (error) {
+    console.warn(error);
+    $('method').value = 'plain';
+    $('status').textContent = 'Die Objekterkennung ließ sich nicht laden (Internet?). Die App vergleicht stattdessen mit dem Hintergrund.';
+  }
 }
 
-function drawPreview() {
+function mask(photo, r) {
+  const { background } = r;
+  const sensitivity = Number($('sensitivity').value);
+  if (smart(r) && photo.sure) return outline(photo.sure, photo.rgba, photo.width, photo.height, sensitivity);
+  const bg = background && sameSize(background, photo) ? background.rgba : null;
+  return segment(photo.rgba, bg, photo.width, photo.height, sensitivity);
+}
+
+async function drawPreview() {
   const photo = round?.photos[selected];
   if (!photo) return;
-  const m = mask(photo);
-  const image = new ImageData(new Uint8ClampedArray(photo.rgba), photo.width, photo.height);
-  for (let p = 0; p < m.length; p++) {
-    if (!m[p]) for (let k = 0; k < 3; k++) image.data[p * 4 + k] *= 0.18;
+  const canvas = $('preview');
+  const show = (m) => {
+    const image = new ImageData(new Uint8ClampedArray(photo.rgba), photo.width, photo.height);
+    if (m) {
+      for (let p = 0; p < m.length; p++) if (!m[p]) for (let k = 0; k < 3; k++) image.data[p * 4 + k] = image.data[p * 4 + k] * 0.15 + [10, 20, 60][k];
+    }
+    canvas.width = photo.width;
+    canvas.height = photo.height;
+    canvas.getContext('2d').putImageData(image, 0, 0);
+  };
+  if (smart() && !photo.sure) {
+    show(null);
+    $('previewNote').textContent = 'Der Gegenstand wird gesucht … (beim ersten Mal lädt die App dafür 16 MB)';
+    await new Promise((r) => setTimeout(r, 30));
+    await study(photo, round);
+    if (photo !== round?.photos[selected]) return;
   }
-  $('preview').width = photo.width;
-  $('preview').height = photo.height;
-  $('preview').getContext('2d').putImageData(image, 0, 0);
+  show(mask(photo, round));
+  $('previewNote').textContent = smart()
+    ? 'Nur der Gegenstand soll hell sein. Falls nicht: Tippe im Bild auf den Gegenstand.'
+    : 'Der Gegenstand soll hell sein, alles andere dunkel. Tippe oben auf ein Foto, um es zu prüfen.';
+}
+
+$('preview').onclick = (event) => {
+  if (!smart() || !round) return;
+  const area = $('preview').getBoundingClientRect();
+  round.point = [(event.clientX - area.left) / area.width, (event.clientY - area.top) / area.height];
+  for (const photo of round.photos) photo.sure = null;
+  drawPreview();
+};
+
+// All outlines of a round. A photo whose object is suddenly far larger or smaller
+// than in the photos next to it was misread: look again at the usual place.
+async function outlines(r, tell) {
+  const n = r.photos.length;
+  const masks = [];
+  for (const [i, photo] of r.photos.entries()) {
+    tell(i);
+    await new Promise((resume) => setTimeout(resume));
+    await study(photo, r);
+    masks.push(mask(photo, r));
+  }
+  if (!smart(r)) return masks;
+  const boxes = masks.map((m, i) => boundingBox(m, r.photos[i].width, r.photos[i].height));
+  const areas = boxes.map((b) => b?.area ?? 0);
+  const middle = (list) => [...list].sort((a, b) => a - b)[list.length >> 1];
+  for (const [i, photo] of r.photos.entries()) {
+    const near = [-3, -2, -1, 1, 2, 3].map((d) => (i + d + n) % n).filter((k) => boxes[k]);
+    if (near.length < 4) continue;
+    const usual = middle(near.map((k) => areas[k]));
+    if (areas[i] < usual * 1.6 && areas[i] > usual / 1.6) continue;
+    const point = [
+      middle(near.map((k) => (boxes[k].x0 + boxes[k].x1) / 2)) / photo.width,
+      middle(near.map((k) => boxes[k].y0 * 0.4 + boxes[k].y1 * 0.6)) / photo.height,
+    ];
+    const before = photo.sure;
+    photo.sure = null;
+    await study(photo, { point });
+    const again = mask(photo, r);
+    const area = again.reduce((a, b) => a + b, 0);
+    if (Math.abs(Math.log((area + 1) / usual)) < Math.abs(Math.log((areas[i] + 1) / usual))) masks[i] = again;
+    else photo.sure = before;
+  }
+  if (r.photos.every((photo) => photo.sure)) {
+    for (const [i, added] of complete(r.photos, masks).entries()) {
+      if (!added.length) continue;
+      const { sure, rgba, width, height } = r.photos[i];
+      for (const p of added) sure[p] = 255; // the preview shows it, too
+      masks[i] = outline(sure, rgba, width, height, Number($('sensitivity').value));
+    }
+  }
+  return masks;
 }
 
 const usable = ({ photos }) => photos.length >= 8 && photos.every((p) => sameSize(p, photos[0]));
@@ -84,8 +167,7 @@ function refresh() {
     const say = [`${photos.length} Fotos.`];
     if (photos.some((p) => !sameSize(p, photos[0]))) say.push('Sie sind verschieden groß oder verschieden gedreht: bitte neu aufnehmen.');
     else if (photos.length < 8) say.push('Bitte mindestens 8 Fotos rundherum.');
-    if (!background) say.push('Ohne Foto des leeren Tellers wird der Umriss ungenauer.');
-    else if (!sameSize(background, photos[0])) say.push('Das Foto ohne Gegenstand hat eine andere Größe und wird nicht benutzt.');
+    if (background && !sameSize(background, photos[0])) say.push('Das Foto ohne Gegenstand hat eine andere Größe und wird nicht benutzt.');
     notes.push((r ? 'Von oben: ' : '') + say.join(' '));
   }
   $('status').textContent = notes.join(' ');
@@ -115,7 +197,7 @@ function refresh() {
 
 // Puts a new, empty round in place (0: from scratch, 1: the one from above).
 function begin(index) {
-  round = { photos: [], background: null, tilt: null };
+  round = { photos: [], background: null, tilt: null, point: [0.5, 0.5] };
   rounds = index ? [rounds[0], round] : [round];
   selected = 0;
   return round;
@@ -152,6 +234,7 @@ $('bgfile').onchange = async ({ target }) => {
   if (!file) return;
   try {
     round.background = await load(file);
+    $('method').value = 'plain';
     refresh();
   } catch (error) {
     fail(error);
@@ -166,6 +249,7 @@ $('demo').onclick = async () => {
     const demo = demoPhotos();
     for (const [r, { photos, background }] of demo.entries()) {
       const target = begin(r);
+      target.example = true; // comes with a perfect background photo
       target.background = await load(background);
       for (const url of photos) target.photos.push(await load(url));
     }
@@ -188,7 +272,7 @@ $('clear').onclick = () => {
   round = null;
   refresh();
 };
-$('sensitivity').oninput = drawPreview;
+$('sensitivity').oninput = $('method').onchange = drawPreview;
 
 // ---------- Camera ----------
 
@@ -198,43 +282,48 @@ function onTilt({ beta, gamma }) {
   tilt = Math.asin(Math.cos(beta * rad) * Math.cos(gamma * rad)) / rad;
 }
 
+// Without the recogniser the app compares with a photo of the empty scene.
+const needsEmpty = () => !smart() && !round.background;
+
 function hint(problem) {
-  const { photos, background } = round;
+  const { photos } = round;
   const wanted = Number($('count').value);
   const full = photos.length >= wanted;
   const auto = $('auto').checked;
   let text;
-  if (!background) {
+  if (needsEmpty()) text = 'Zuerst der leere Teller, ohne Gegenstand. Tippe auf „Foto machen“.';
+  else if (full) text = 'Einmal ganz herum. Tippe auf „Fertig“.';
+  else if (!photos.length) {
     text = round === rounds[0]
-      ? 'Zuerst der leere Teller, ohne Gegenstand. Tippe auf „Foto machen“.'
-      : 'Stelle das Handy höher, sodass es schräg von oben schaut. Dann wieder zuerst der leere Teller.';
-  } else if (full) text = 'Einmal ganz herum. Tippe auf „Fertig“.';
-  else if (!photos.length) text = `Gegenstand in die Mitte stellen${auto ? ' und Hand wegnehmen.' : '.'}`;
-  else text = `Etwa ${Math.round(360 / wanted)}° weiterdrehen${auto ? ' und Hand wegnehmen.' : '.'}`;
+      ? 'Handy anlehnen, Gegenstand in den Kreis stellen. Dann „Foto machen“.'
+      : 'Handy höher stellen, sodass es schräg nach unten schaut. Gegenstand in den Kreis. Dann „Foto machen“.';
+  } else text = `Gegenstand etwa ${Math.round(360 / wanted)}° weiterdrehen${auto ? ' und Hand wegnehmen.' : '.'} Handy nicht bewegen.`;
   $('hint').textContent = problem ?? text;
   $('ringText').textContent = `${photos.length}/${wanted}`;
   $('ring').style.setProperty('--part', Math.min(1, photos.length / wanted));
-  $('shoot').disabled = Boolean(background) && full;
-  $('undo').disabled = !background;
+  $('shoot').disabled = full;
+  $('undo').disabled = !photos.length && !round.background;
 }
 
 let shooting = false;
 async function shoot(automatic) {
   if (shooting) return;
-  const { photos, background } = round;
+  const { photos } = round;
   const wanted = Number($('count').value);
-  if (automatic && (!background || !$('auto').checked || photos.length >= wanted)) return;
+  if (automatic && (needsEmpty() || (smart() && !photos.length) || !$('auto').checked || photos.length >= wanted)) return;
   shooting = true;
   $('shoot').disabled = true;
   try {
     const photo = await load($('video'));
-    if (!background) {
+    round.tilt ??= tilt;
+    if (needsEmpty()) {
       round.background = photo;
-      round.tilt = tilt;
     } else {
-      const box = boundingBox(mask(photo), photo.width, photo.height);
+      if (smart()) hint('Einen Moment …');
+      await study(photo, round);
+      const box = boundingBox(mask(photo, round), photo.width, photo.height);
       const small = !box || box.area < photo.width * photo.height * 0.002;
-      if (automatic && (small || box.clipped)) {
+      if (small || (automatic && box.clipped)) {
         beep(300);
         hint(small ? 'Kein Gegenstand zu sehen.' : 'Hand oder Gegenstand ragt aus dem Bild. Bitte noch einmal bewegen.');
         return;
@@ -250,12 +339,14 @@ async function shoot(automatic) {
     hint(`Das hat nicht geklappt: ${error.message}`);
   } finally {
     shooting = false;
-    $('shoot').disabled = Boolean(round.background) && photos.length >= wanted;
+    $('shoot').disabled = photos.length >= wanted;
   }
 }
 
 async function photograph(index) {
   $('camera').disabled = $('second2').disabled = true;
+  const model = smart({}) ? loadRecogniser() : null;
+  model?.catch(() => {}); // dealt with below
   try {
     // iPhones ask for permission, which must happen directly after the tap.
     await window.DeviceOrientationEvent?.requestPermission?.().catch(() => {});
@@ -272,6 +363,14 @@ async function photograph(index) {
       $('zoom').value = '37';
     } catch {
       $('zoom').value = '67';
+    }
+    if (model) {
+      $('status').textContent = 'Die Objekterkennung wird geladen (beim ersten Mal 16 MB) …';
+      await model.catch((error) => {
+        console.warn(error);
+        $('method').value = 'plain';
+      });
+      $('status').textContent = '';
     }
     // Only now drop the old photos: opening the camera can fail.
     const kept = [...rounds];
@@ -372,7 +471,7 @@ function describe({ error, dropped, second }, clipped) {
   const notes = [];
   if (error < 1) notes.push('✓ Die Fotos passen sehr gut zusammen.');
   else if (error < 2.2) notes.push('Die Fotos passen einigermaßen zusammen.');
-  else notes.push('Die Fotos passen schlecht zusammen. Hat das Handy gewackelt? Sind die Umrisse sauber?');
+  else notes.push('Die Fotos passen schlecht zusammen. Wahrscheinlich hat sich das Handy bewegt. Es muss fest stehen, nur der Gegenstand wird gedreht. Prüfe auch die Umrisse.');
   if (second && !second.used) notes.push('Die Runde von oben ließ sich nicht einpassen und wurde weggelassen.');
   if (dropped.length) notes.push(`Nicht benutzt, weil unpassend: Foto ${dropped.join(', ')}.`);
   if (clipped) notes.push(`Auf ${clipped} Fotos berührt der Umriss den Bildrand; dort kann etwas fehlen.`);
@@ -390,10 +489,13 @@ $('build').onclick = async () => {
     for (const r of rounds.filter(usable)) {
       const views = [];
       const first = number + 1;
-      for (const photo of r.photos) {
+      const masks = await outlines(r, (i) => {
+        $('status').textContent = `Gegenstand wird gesucht: Foto ${first + i} …`;
+        $('progress').removeAttribute('value');
+      });
+      for (const [i, photo] of r.photos.entries()) {
         number++;
-        $('status').textContent = `Umriss ${number} wird gesucht …`;
-        const m = mask(photo, r);
+        const m = masks[i];
         const box = boundingBox(m, photo.width, photo.height);
         if (!box) throw new Error(`Auf Foto ${number} wurde kein Gegenstand gefunden.`);
         if (box.clipped) clipped++;

@@ -181,3 +181,99 @@ export function boundingBox(mask, width, height) {
   if (!area) return null;
   return { x0, y0, x1, y1, area, clipped: x0 <= 0 || y0 <= 0 || x1 >= width - 1 || y1 >= height - 1 };
 }
+
+// Outline from the recogniser's result. sensitivity: -1.5 (less) .. 1.5 (more).
+export function outline(sure, rgba, width, height, sensitivity = 0) {
+  const threshold = 128 - sensitivity * 65;
+  let mask = Uint8Array.from(sure, (v) => (v > threshold ? 1 : 0));
+  mask = morph(mask, width, height, (n) => n >= 5);
+  const parts = regions(mask, width, 1);
+  if (!parts.length) return mask;
+  const main = parts.reduce((a, b) => (b.pixels.length > a.pixels.length ? b : a));
+  for (const part of parts) if (part !== main) for (const p of part.pixels) mask[p] = 0;
+
+  // Openings (a cup handle) look like the surroundings; other gaps are mistakes.
+  const colour = (pixels) => [0, 1, 2].map((k) => median(pixels.map((p) => rgba[p * 4 + k])));
+  const around = [];
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const p = y * width + x;
+      if (mask[p]) continue;
+      const near = (dx, dy) => {
+        const xx = x + dx;
+        const yy = y + dy;
+        return xx >= 0 && yy >= 0 && xx < width && yy < height && mask[yy * width + xx];
+      };
+      if (near(8, 0) || near(-8, 0) || near(0, 8) || near(0, -8)) around.push(p);
+    }
+  }
+  const holes = regions(mask, width, 0);
+  const inner = new Set(holes.filter((h) => !h.border).flatMap((h) => h.pixels));
+  const outside = around.filter((p) => !inner.has(p));
+  const usual = outside.length ? colour(outside) : null;
+  for (const hole of holes) {
+    if (hole.border) continue;
+    const small = hole.pixels.length < main.pixels.length * 0.004;
+    if (small || !usual || difference(...colour(hole.pixels), ...usual) > 14) for (const p of hole.pixels) mask[p] = 1;
+  }
+  return mask;
+}
+
+// The recogniser sometimes leaves out a part, such as a cup handle in another
+// colour. The camera stands still, so all photos together show the empty scene:
+// at every pixel, the usual colour while the object is elsewhere. What differs
+// from that, touches the object and has colours that count as object in other
+// photos is added. Changes the masks; returns the added pixels per photo.
+export function complete(photos, masks) {
+  const { width, height } = photos[0];
+  const size = width * height;
+  const n = photos.length;
+  const none = photos.map(() => []);
+  if (n < 6 || photos.some((p) => p.width !== width || p.height !== height)) return none;
+
+  const scene = new Uint8ClampedArray(size * 4); // alpha 0 = never seen empty
+  const seen = [[], [], []];
+  for (let p = 0; p < size; p++) {
+    for (const list of seen) list.length = 0;
+    for (let i = 0; i < n; i++) {
+      if (!masks[i][p]) for (let k = 0; k < 3; k++) seen[k].push(photos[i].rgba[p * 4 + k]);
+    }
+    if (seen[0].length < 4) continue;
+    for (let k = 0; k < 3; k++) scene[p * 4 + k] = seen[k].sort((a, b) => a - b)[seen[k].length >> 1];
+    scene[p * 4 + 3] = 255;
+  }
+
+  const bin = (rgba, p) => ((rgba[p * 4] >> 4) << 8) | ((rgba[p * 4 + 1] >> 4) << 4) | (rgba[p * 4 + 2] >> 4);
+  const inside = new Float64Array(4096);
+  const total = new Float64Array(4096);
+  for (let i = 0; i < n; i++) {
+    for (let p = 0; p < size; p++) {
+      const b = bin(photos[i].rgba, p);
+      total[b]++;
+      if (masks[i][p]) inside[b]++;
+    }
+  }
+
+  return photos.map(({ rgba }, i) => {
+    const mask = masks[i];
+    const area = mask.reduce((a, b) => a + b, 0);
+    let odd = new Uint8Array(size);
+    for (let p = 0; p < size; p++) {
+      if (mask[p] || !scene[p * 4 + 3]) continue;
+      const b = bin(rgba, p);
+      if (inside[b] < 0.2 * total[b]) continue;
+      const o = p * 4;
+      if (difference(rgba[o], rgba[o + 1], rgba[o + 2], scene[o], scene[o + 1], scene[o + 2]) > 22) odd[p] = 1;
+    }
+    odd = morph(odd, width, height, (count) => count >= 5);
+    const added = [];
+    for (const { pixels } of regions(odd, width, 1)) {
+      if (pixels.length < Math.max(30, area * 0.004)) continue;
+      const touching = pixels.filter((p) => mask[p - 2] || mask[p + 2] || mask[p - 2 * width] || mask[p + 2 * width]).length;
+      if (touching < 4) continue;
+      for (const p of pixels) added.push(p);
+    }
+    for (const p of added) mask[p] = 1;
+    return added;
+  });
+}

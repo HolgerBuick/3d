@@ -65,6 +65,9 @@ video { flex: 1; min-height: 0; width: 100%; object-fit: contain; }
 .two { display: flex; justify-content: space-between; align-items: center; margin: .4rem 0; }
 #hint { margin: 0; font-size: 1.05rem; }
 #ring { --part: 0; width: 4rem; height: 4rem; border-radius: 50%; display: grid; place-items: center; background: radial-gradient(closest-side, #111a2e 78%, transparent 80%), conic-gradient(#ffd166 calc(var(--part) * 360deg), #ffffff30 0); }
+#capture { position: fixed; }
+#target { position: absolute; left: 50%; top: calc((100dvh - var(--panel, 19rem)) / 2); width: min(60vw, 40vh); aspect-ratio: 1; transform: translate(-50%, -50%); border: 2px dashed #ffffffb0; border-radius: 50%; pointer-events: none; }
 #flash { position: fixed; inset: 0; background: white; opacity: 0; pointer-events: none; }
 #flash.on { animation: flash .3s; }
 @keyframes flash { from { opacity: .8; } }
+#preview { cursor: crosshair; }

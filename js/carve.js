@@ -1,104 +1,68 @@
 // Visual hull: keep every point of space that falls inside the object's outline
-// in all photos, turn its boundary into a triangle mesh and colour it.
-import { makeCamera, viewAngle, project, axisHeightAtRow } from './geometry.js';
+// in all photos, turn its boundary into a triangle mesh and cover it with the photos.
+import { project, axisHeightAtRow } from './geometry.js';
 import { boundingBox } from './segment.js';
+import { calibrate, sample, signedDistance } from './calibrate.js';
+import { measureTurns } from './pattern.js';
+import { paint } from './texture.js';
 
-// Softened copy of a 0/1 mask, so the surface is smooth instead of stair-stepped.
-function soften(mask, width, height) {
-  const tmp = new Float32Array(mask.length);
-  const out = new Float32Array(mask.length);
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      const i = y * width + x;
-      tmp[i] = (mask[i - (x > 0 ? 1 : 0)] + 2 * mask[i] + mask[i + (x < width - 1 ? 1 : 0)]) / 4;
-    }
+// The rectangle that contains the outlines of all photos.
+function unionBox(views) {
+  const box = { u0: Infinity, u1: -Infinity, v0: Infinity, v1: -Infinity };
+  for (const { x0, x1, y0, y1 } of views.map((v) => v.box)) {
+    box.u0 = Math.min(box.u0, x0);
+    box.u1 = Math.max(box.u1, x1 + 1);
+    box.v0 = Math.min(box.v0, y0);
+    box.v1 = Math.max(box.v1, y1 + 1);
   }
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      const i = y * width + x;
-      out[i] = (tmp[i - (y > 0 ? width : 0)] + 2 * tmp[i] + tmp[i + (y < height - 1 ? width : 0)]) / 4;
-    }
-  }
-  return out;
+  return box;
 }
 
-function sample(img, width, height, u, v) {
-  const x = u - 0.5;
-  const y = v - 0.5;
-  if (!(x >= 0 && y >= 0 && x < width - 1 && y < height - 1)) return 0;
-  const xi = x | 0;
-  const yi = y | 0;
-  const fx = x - xi;
-  const fy = y - yi;
-  const i = yi * width + xi;
-  return (
-    (img[i] * (1 - fx) + img[i + 1] * fx) * (1 - fy) +
-    (img[i + width] * (1 - fx) + img[i + width + 1] * fx) * fy
-  );
+// The part of space that can contain the object.
+function bounds(cam, box, axisU) {
+  const wide = Math.max(axisU - box.u0, box.u1 - axisU);
+  const radius = Math.min(0.9, (wide / cam.focal / cam.cos) * 1.15);
+  const slack = radius * Math.abs(cam.sin / cam.cos) + radius * 0.15 + 0.02;
+  return {
+    min: [-radius, axisHeightAtRow(cam, box.v1) - slack, -radius],
+    max: [radius, axisHeightAtRow(cam, box.v0) + slack, radius],
+  };
 }
 
-// The box of space that can contain the object, derived from all outlines.
-function bounds(views, options) {
-  const { width, height } = views[0];
-  let u0 = width;
-  let u1 = 0;
-  let v0 = height;
-  let v1 = 0;
-  for (const view of views) {
-    const box = boundingBox(view.mask, width, height);
-    if (!box) continue;
-    u0 = Math.min(u0, box.x0);
-    u1 = Math.max(u1, box.x1 + 1);
-    v0 = Math.min(v0, box.y0);
-    v1 = Math.max(v1, box.y1 + 1);
-  }
-  if (u1 <= u0) throw new Error('No object was found in the photos.');
-  // Over a full turn the outline sweeps equally far to both sides of the axis.
-  const axisU = (u0 + u1) / 2;
-  const cam = makeCamera({ width, height, fovLong: options.fovLong, elevation: options.elevation, axisU });
-  const radius = Math.min(0.9, (((u1 - u0) / 2 / cam.focal) / cam.cos) * 1.1);
-  const slack = radius * Math.abs(cam.sin / cam.cos) + 0.02;
-  const yMin = axisHeightAtRow(cam, v1) - slack;
-  const yMax = axisHeightAtRow(cam, v0) + slack;
-  return { cam, min: [-radius, yMin, -radius], max: [radius, yMax, radius] };
-}
-
-function carve(views, cam, min, max, options, progress) {
+// field: 0 = outside, 1 = inside, 0.5 = on the surface.
+function carve(views, { cam, trig }, { min, max }, resolution, tolerance, progress) {
   const extent = [0, 1, 2].map((a) => max[a] - min[a]);
-  const step = Math.max(...extent) / options.resolution;
-  // Two extra layers all round stay empty, which closes the surface.
+  const step = Math.max(...extent) / resolution;
+  // Extra layers all round stay empty, which closes the surface.
   const size = extent.map((e) => Math.ceil(e / step) + 5);
   const origin = min.map((m) => m - 2 * step);
   const [nx, ny, nz] = size;
   const field = new Float32Array(nx * ny * nz);
-  const soft = views.map((v) => soften(v.mask, v.width, v.height));
-  const angles = views.map((_, i) => viewAngle(i, views.length, options.direction));
-  const trig = angles.map((a) => [Math.sin(a), Math.cos(a)]);
   const { width, height } = views[0];
-  const forgive = options.forgive && views.length >= 8 ? 1 : 0;
+  const blur = 2 * Math.max(1, 2 * step * cam.focal * cam.cos); // pixels
   const p = [0, 0, 0];
-
+  let last = 0; // the photo that rejected the previous point often rejects this one
   for (let z = 2; z < nz - 2; z++) {
     for (let y = 2; y < ny - 2; y++) {
       for (let x = 2; x < nx - 2; x++) {
-        // Smallest and second smallest "insideness" over all photos.
         let low = 1;
-        let second = 1;
-        for (let i = 0; i < soft.length; i++) {
+        for (let k = 0; k < views.length; k++) {
+          const i = (last + k) % views.length;
           project(cam, trig[i][0], trig[i][1], origin[0] + x * step, origin[1] + y * step, origin[2] + z * step, p);
-          const value = p[2] > 0 ? sample(soft[i], width, height, p[0], p[1]) : 0;
-          if (value < low) {
-            second = low;
-            low = value;
-          } else if (value < second) second = value;
-          if ((forgive ? second : low) === 0) break;
+          const value = p[2] > 0 ? 0.5 + (sample(views[i].sdf, width, height, p[0], p[1]) + tolerance) / blur : 0;
+          if (value < low) low = value;
+          if (low <= 0) {
+            low = 0;
+            last = i;
+            break;
+          }
         }
-        field[x + nx * (y + ny * z)] = forgive ? second : low;
+        field[x + nx * (y + ny * z)] = low;
       }
     }
     progress(z / nz);
   }
-  return { field, size, origin, step, trig };
+  return { field, size, origin, step };
 }
 
 // Photos from one height cannot tell a flat top or bottom from a cone: the hull
@@ -246,78 +210,57 @@ function normals({ positions, indices }) {
   return out;
 }
 
-// Each vertex takes its colour from the photos that look at it most directly
-// and are not blocked by another part of the object.
-function colour(model, views, cam, grid) {
-  const { positions, normals: nrm } = model;
-  const { field, size, origin, step, trig } = grid;
-  const [nx, ny, nz] = size;
-  const colours = new Uint8Array(positions.length);
-  const p = [0, 0, 0];
-  // Camera position in object coordinates, per photo.
-  const eyes = trig.map(([s, c]) => [-c * cam.axisX - s, -cam.originY, -s * cam.axisX + c]);
-
-  const blocked = (start, dir) => {
-    for (let k = 2; ; k++) {
-      const x = Math.round((start[0] + dir[0] * k * step - origin[0]) / step);
-      const y = Math.round((start[1] + dir[1] * k * step - origin[1]) / step);
-      const z = Math.round((start[2] + dir[2] * k * step - origin[2]) / step);
-      if (x < 0 || y < 0 || z < 0 || x >= nx || y >= ny || z >= nz) return false;
-      if (field[x + nx * (y + ny * z)] > 0.5) return true;
-    }
-  };
-
-  for (let v = 0; v < positions.length; v += 3) {
-    const point = [positions[v], positions[v + 1], positions[v + 2]];
-    const facing = eyes.map((eye, i) => {
-      const dir = [0, 1, 2].map((k) => eye[k] - point[k]);
-      const length = Math.hypot(...dir);
-      for (let k = 0; k < 3; k++) dir[k] /= length;
-      return { i, dir, dot: dir[0] * nrm[v] + dir[1] * nrm[v + 1] + dir[2] * nrm[v + 2] };
-    });
-    facing.sort((a, b) => b.dot - a.dot);
-
-    const sum = [0, 0, 0];
-    let total = 0;
-    let used = 0;
-    const add = ({ i, dot }) => {
-      const view = views[i];
-      project(cam, trig[i][0], trig[i][1], point[0], point[1], point[2], p);
-      const x = Math.min(view.width - 1, Math.max(0, p[0] | 0));
-      const y = Math.min(view.height - 1, Math.max(0, p[1] | 0));
-      if (!view.mask[y * view.width + x]) return;
-      const weight = Math.max(0.05, dot) ** 6;
-      const at = (y * view.width + x) * 4;
-      for (let k = 0; k < 3; k++) sum[k] += weight * view.rgba[at + k];
-      total += weight;
-      used++;
-    };
-    for (const f of facing) {
-      if (used === 3 || f.dot <= 0.15) break;
-      if (!blocked(point, f.dir)) add(f);
-    }
-    // Surfaces no photo sees (underside, say): borrow from the best candidates.
-    for (let k = 0; !used && k < facing.length; k++) add(facing[k]);
-    for (let k = 0; k < 3; k++) colours[v + k] = total ? sum[k] / total : 160;
+// views: photos of one full turn in order, each with
+//   width, height, mask  outline (1 = object)
+//   tex: { x, y, scale, width, height, rgba }  sharper cut-out for the surface;
+//        x, y is its corner in mask pixels, scale its pixels per mask pixel
+// Returns the textured mesh plus a report about the photos.
+export function reconstruct(input, options, progress = () => {}) {
+  let views = input.map((v, i) => ({ ...v, number: i + 1, box: boundingBox(v.mask, v.width, v.height) }));
+  if (views.some((v) => !v.box)) {
+    throw new Error(`Auf Foto ${views.find((v) => !v.box).number} wurde kein Gegenstand gefunden.`);
   }
-  return colours;
-}
-
-// views: [{ width, height, rgba, mask }] in turning order, one full turn.
-export function reconstruct(views, options, progress = () => {}) {
-  const { cam, min, max } = bounds(views, options);
-  const grid = carve(views, cam, min, max, options, (f) => progress('Carving the shape', f * 0.85));
-  if (options.flatBottom) flatten(grid, cam, false);
-  if (options.flatTop) flatten(grid, cam, true);
-  progress('Building the surface', 0.86);
-  const model = mesh(grid);
-  if (!model.indices.length) {
-    throw new Error('The outlines do not fit together. Check the outlines, the turning direction and the number of photos.');
+  for (const v of views) v.sdf = signedDistance(v.mask, v.width, v.height);
+  const box = unionBox(views);
+  let setup = calibrate(views, box, options, (f) => progress('Kamera und Drehung werden bestimmt', f * 0.3));
+  // A rough model is enough to follow the pattern on the surface.
+  const roughGrid = carve(views, setup, bounds(setup.cam, box, setup.parameters.axisU), 72, 1, () => {});
+  const rough = mesh(roughGrid);
+  if (rough.indices.length) {
+    smooth(rough);
+    rough.normals = normals(rough);
+    const turns = measureTurns(views, setup, rough, roughGrid);
+    if (turns.some((t) => t.weight > 0)) {
+      setup = calibrate(views, box, options, (f) => progress('Das Muster wird verglichen', 0.32 + f * 0.1), { parameters: setup.parameters, turns });
+    }
   }
-  smooth(model);
-  model.normals = normals(model);
-  progress('Painting', 0.92);
-  model.colors = colour(model, views, cam, grid);
+
+  // Leave out single photos that clearly contradict the others.
+  const sorted = [...setup.errors].sort((a, b) => a - b);
+  const typical = sorted[sorted.length >> 1];
+  const limit = Math.max(2.5, 3 * typical);
+  let keep = views.map((_, i) => setup.errors[i] <= limit);
+  if (keep.filter(Boolean).length < views.length * 0.8) keep = keep.map(() => true);
+  const dropped = views.filter((_, i) => !keep[i]).map((v) => v.number);
+  views = views.filter((_, i) => keep[i]);
+  setup.trig = setup.trig.filter((_, i) => keep[i]);
+  setup.errors = setup.errors.filter((_, i) => keep[i]);
+  const error = setup.errors.reduce((a, b) => a + b, 0) / views.length;
+
+  const grid = carve(views, setup, bounds(setup.cam, box, setup.parameters.axisU), options.resolution, Math.min(1.5, error), (f) =>
+    progress('Die Form wird geschnitzt', 0.42 + f * 0.33),
+  );
+  if (options.flatBottom) flatten(grid, setup.cam, false);
+  if (options.flatTop) flatten(grid, setup.cam, true);
+  progress('Die Oberfläche entsteht', 0.76);
+  const shape = mesh(grid);
+  if (!shape.indices.length) {
+    throw new Error('Die Umrisse passen nicht zusammen. Bitte Umrisse prüfen und auf eine volle Drehung achten.');
+  }
+  smooth(shape);
+  shape.normals = normals(shape);
+  progress('Die Fotos werden aufgetragen', 0.82);
+  const model = paint(shape, views, setup, grid);
 
   // Centre the model and give it a handy size (longest side = 1).
   const lo = [Infinity, Infinity, Infinity];
@@ -330,5 +273,6 @@ export function reconstruct(views, options, progress = () => {}) {
   model.positions.forEach((v, i) => {
     model.positions[i] = (v - (lo[i % 3] + hi[i % 3]) / 2) * scale;
   });
+  model.report = { error, dropped, ...setup.parameters };
   return model;
 }

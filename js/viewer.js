@@ -1,53 +1,107 @@
-// Touch viewer: one finger turns, two fingers zoom and move.
+// Touch viewer: one finger turns, two fingers zoom and move. Shows any .glb file.
 import * as THREE from 'three';
-import { OrbitControls } from '../vendor/OrbitControls.js';
-import { toLinear } from './glb.js';
+import { OrbitControls } from '../vendor/controls/OrbitControls.js';
+import { GLTFLoader } from '../vendor/loaders/GLTFLoader.js';
 
 export function createViewer(container) {
-  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
   renderer.setPixelRatio(Math.min(2, window.devicePixelRatio));
   container.append(renderer.domElement);
   const scene = new THREE.Scene();
   scene.add(new THREE.HemisphereLight(0xffffff, 0x777777, 2.4));
   const camera = new THREE.PerspectiveCamera(35, 1, 0.01, 50);
-  const sun = new THREE.DirectionalLight(0xffffff, 0.8);
+  const sun = new THREE.DirectionalLight(0xffffff, 1);
   sun.position.set(1, 1, 1);
   camera.add(sun);
   scene.add(camera);
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
-  let mesh = null;
+  controls.minDistance = 0.6;
+  controls.maxDistance = 12;
+  controls.autoRotateSpeed = 2.5;
+  controls.addEventListener('start', () => (controls.autoRotate = false));
 
-  new ResizeObserver(() => {
+  // A soft shadow under the model, so that it seems to stand somewhere.
+  const spot = document.createElement('canvas');
+  spot.width = spot.height = 128;
+  const pen = spot.getContext('2d');
+  const fade = pen.createRadialGradient(64, 64, 0, 64, 64, 64);
+  fade.addColorStop(0, 'rgba(0,0,0,.45)');
+  fade.addColorStop(0.5, 'rgba(0,0,0,.2)');
+  fade.addColorStop(1, 'rgba(0,0,0,0)');
+  pen.fillStyle = fade;
+  pen.fillRect(0, 0, 128, 128);
+  const shadow = new THREE.Mesh(
+    new THREE.PlaneGeometry(1, 1),
+    new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(spot), transparent: true, depthWrite: false }),
+  );
+  shadow.rotation.x = -Math.PI / 2;
+  shadow.visible = false;
+  scene.add(shadow);
+
+  let current = null;
+  const resize = () => {
     const { clientWidth: w, clientHeight: h } = container;
     if (!w || !h) return;
     renderer.setSize(w, h, false);
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
-  }).observe(container);
+  };
+  new ResizeObserver(resize).observe(container);
   renderer.setAnimationLoop(() => {
+    if (!container.clientWidth) return;
     controls.update();
     renderer.render(scene, camera);
   });
 
-  return {
-    show(model) {
-      if (mesh) {
-        scene.remove(mesh);
-        mesh.geometry.dispose();
-        mesh.material.dispose();
+  const remove = (object) => {
+    scene.remove(object);
+    object.traverse((o) => {
+      o.geometry?.dispose();
+      for (const m of [o.material ?? []].flat()) {
+        m.map?.dispose();
+        m.dispose();
       }
-      const geometry = new THREE.BufferGeometry();
-      geometry.setAttribute('position', new THREE.BufferAttribute(model.positions, 3));
-      geometry.setAttribute('normal', new THREE.BufferAttribute(model.normals, 3));
-      geometry.setAttribute('color', new THREE.BufferAttribute(toLinear(model.colors), 3));
-      geometry.setIndex(new THREE.BufferAttribute(model.indices, 1));
-      mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 }));
-      scene.add(mesh);
-      controls.target.set(0, 0, 0);
+    });
+  };
+
+  return {
+    async show(glb) {
+      // The loader needs a buffer of its own that starts at byte 0.
+      const { scene: object } = await new GLTFLoader().parseAsync(new Uint8Array(glb).buffer, '');
+      const box = new THREE.Box3().setFromObject(object);
+      const size = box.getSize(new THREE.Vector3());
+      const largest = Math.max(size.x, size.y, size.z);
+      if (!(largest > 0)) throw new Error('empty model');
+      if (current) remove(current);
+      current = new THREE.Group();
+      object.position.sub(box.getCenter(new THREE.Vector3()));
+      current.add(object);
+      current.scale.setScalar(1 / largest);
+      scene.add(current);
+      shadow.scale.set((size.x / largest) * 1.7, (size.z / largest) * 1.7, 1);
+      shadow.position.y = -size.y / largest / 2 - 0.002;
+      shadow.visible = true;
       // Step back far enough for the model to fit a narrow (portrait) view.
-      const far = 2.3 / Math.min(1, container.clientWidth / container.clientHeight || 1);
+      resize();
+      const far = 2.1 / Math.min(1, container.clientWidth / container.clientHeight || 1);
+      controls.target.set(0, 0, 0);
       camera.position.set(0, far * 0.28, far * 0.96);
+      controls.autoRotate = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+    },
+    // Small picture of the current view.
+    snapshot(side = 240) {
+      controls.update();
+      renderer.render(scene, camera);
+      const from = renderer.domElement;
+      const cut = Math.min(from.width, from.height);
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = side;
+      const c = canvas.getContext('2d');
+      c.fillStyle = '#e8ecf3';
+      c.fillRect(0, 0, side, side);
+      c.drawImage(from, (from.width - cut) / 2, (from.height - cut) / 2, cut, cut, 0, 0, side, side);
+      return canvas.toDataURL('image/jpeg', 0.85);
     },
   };
 }

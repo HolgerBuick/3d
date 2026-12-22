@@ -23,15 +23,15 @@ $('install').onclick = async () => {
   // iPhones, and browsers without an install prompt.
   const apple = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
   $('appHint').textContent = apple
-    ? 'On iPhone: open this page in Safari, tap the Share symbol, then “Add to Home Screen”.'
-    : 'Open the browser menu (⋮) and tap “Install app” or “Add to Home screen”.';
+    ? 'Auf dem iPhone: diese Seite in Safari öffnen, auf das Teilen-Symbol tippen, dann „Zum Home-Bildschirm“.'
+    : 'Öffne das Browser-Menü (⋮) und tippe auf „App installieren“ oder „Zum Startbildschirm hinzufügen“.';
 };
 
 $('shareApp').onclick = async () => {
   const url = new URL('./', location.href).href;
   if (navigator.share) {
     try {
-      await navigator.share({ title: 'Photo to 3D', text: 'Turn photos into a 3D model on your phone:', url });
+      await navigator.share({ title: 'Foto zu 3D', text: 'Mach aus Fotos ein 3D-Modell, direkt auf dem Handy:', url });
       return;
     } catch (error) {
       if (error.name === 'AbortError') return;
@@ -39,8 +39,8 @@ $('shareApp').onclick = async () => {
   }
   try {
     await navigator.clipboard.writeText(url);
-    $('appHint').textContent = 'Link copied. Paste it into a message.';
+    $('appHint').textContent = 'Link kopiert. Füge ihn in eine Nachricht ein.';
   } catch {
-    $('appHint').textContent = `Send this link: ${url}`;
+    $('appHint').textContent = `Schicke diesen Link: ${url}`;
   }
 };

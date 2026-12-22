@@ -1,17 +1,40 @@
 import { segment, boundingBox } from './segment.js';
 import { createViewer } from './viewer.js';
 import { demoPhotos } from './demo.js';
-import { toGlb, fromGlb } from './glb.js';
+import { toGlb } from './glb.js';
+import { watchForStillness, beep } from './capture.js';
+import { saveModel, listModels, deleteModel } from './store.js';
 
 const $ = (id) => document.getElementById(id);
-const MAX_SIDE = 640; // photos are shrunk to this; plenty for outlines and colour
+const OUTLINE_SIDE = 640; // longest side of the copy used for finding outlines
+const PHOTO_SIDE = 1600; // longest side of the copy used for the surface
 
-let photos = []; // { width, height, rgba, url }
+let photos = []; // { width, height, rgba, blob, url }
 let background = null;
 let selected = 0;
 let viewer = null;
-let model = null;
+let glb = null; // the model on display
 let stream = null;
+let tilt = null; // degrees the camera looks down, from the motion sensor
+let measuredTilt = null; // the same at the moment the photos were taken
+let stopWatching = null;
+let wakeLock = null;
+
+// ---------- Photos ----------
+
+function shrink(image, w, h, side) {
+  const scale = Math.min(1, side / Math.max(w, h));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(w * scale);
+  canvas.height = Math.round(h * scale);
+  const context = canvas.getContext('2d', { willReadFrequently: side === OUTLINE_SIDE });
+  context.imageSmoothingQuality = 'high';
+  context.drawImage(image, 0, 0, canvas.width, canvas.height);
+  return { canvas, context };
+}
+
+const encode = (canvas, quality) => new Promise((resolve, reject) =>
+  canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Das Bild konnte nicht verarbeitet werden.'))), 'image/jpeg', quality));
 
 async function load(source) {
   // source: File, Blob, data URL or <video>
@@ -20,15 +43,12 @@ async function load(source) {
   if (image instanceof Blob) image = await createImageBitmap(image, { imageOrientation: 'from-image' });
   const w = image.videoWidth || image.width;
   const h = image.videoHeight || image.height;
-  const scale = Math.min(1, MAX_SIDE / Math.max(w, h));
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.round(w * scale);
-  canvas.height = Math.round(h * scale);
-  const context = canvas.getContext('2d', { willReadFrequently: true });
-  context.drawImage(image, 0, 0, canvas.width, canvas.height);
+  const large = shrink(image, w, h, PHOTO_SIDE);
   image.close?.();
-  const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
-  return { width: canvas.width, height: canvas.height, rgba: data, url: canvas.toDataURL('image/jpeg', 0.8) };
+  const small = shrink(large.canvas, large.canvas.width, large.canvas.height, OUTLINE_SIDE);
+  const { width, height } = small.canvas;
+  const blob = await encode(large.canvas, 0.92);
+  return { width, height, rgba: small.context.getImageData(0, 0, width, height).data, blob, url: small.canvas.toDataURL('image/jpeg', 0.7) };
 }
 
 const sameSize = (a, b) => a.width === b.width && a.height === b.height;
@@ -52,49 +72,61 @@ function drawPreview() {
 }
 
 function refresh() {
-  const wanted = Number($('count').value);
-  let text = photos.length ? `${photos.length} photos, taken as one full turn in equal steps.` : 'No photos yet.';
-  if (photos.length && photos.length !== wanted) text += ` You planned ${wanted}: if the turn is not complete, the shape will be wrong.`;
-  if (background) text += ' Empty-scene photo ✓';
-  else if (photos.length) text += ' No empty-scene photo: outlines will be less exact.';
-  if (photos.some((p) => !sameSize(p, photos[0]))) text += ' The photos differ in size or orientation: retake them.';
-  else if (background && photos.length && !sameSize(background, photos[0])) {
-    text += ' The empty-scene photo has a different size and is ignored.';
+  const uneven = photos.some((p) => !sameSize(p, photos[0]));
+  const notes = [];
+  if (photos.length) {
+    notes.push(`${photos.length} Fotos.`);
+    if (uneven) notes.push('Sie sind verschieden groß oder verschieden gedreht: bitte neu aufnehmen.');
+    else if (photos.length < 8) notes.push('Bitte mindestens 8 Fotos rundherum, besser 24.');
+    if (!background) notes.push('Ohne Foto des leeren Tellers wird der Umriss ungenauer.');
+    else if (!sameSize(background, photos[0])) notes.push('Das Foto ohne Gegenstand hat eine andere Größe und wird nicht benutzt.');
   }
-  $('status').textContent = text;
+  $('status').textContent = notes.join(' ');
   $('thumbs').replaceChildren(
     ...photos.map((photo, i) => {
+      const button = document.createElement('button');
       const img = new Image();
       img.src = photo.url;
-      img.alt = `Photo ${i + 1}`;
-      img.className = i === selected ? 'selected' : '';
-      img.onclick = () => {
+      img.alt = `Foto ${i + 1}`;
+      button.className = i === selected ? 'selected' : '';
+      button.onclick = () => {
         selected = i;
-        refresh();
+        [...$('thumbs').children].forEach((b, k) => (b.className = k === i ? 'selected' : ''));
+        drawPreview();
       };
-      return img;
+      button.append(img);
+      return button;
     }),
   );
-  $('clear').hidden = !photos.length && !background;
-  $('settings').hidden = photos.length < 4 || photos.some((p) => !sameSize(p, photos[0]));
+  $('settings').hidden = photos.length < 8 || uneven;
   if (!$('settings').hidden) drawPreview();
+}
+
+function reset() {
+  photos = [];
+  background = null;
+  selected = 0;
+  measuredTilt = null;
 }
 
 function fail(error) {
   console.error(error);
-  $('status').textContent = `Sorry: ${error.message}`;
+  $('status').textContent = `Das hat nicht geklappt: ${error.message}`;
 }
 
 $('files').onchange = async ({ target }) => {
   // Phones name photos in the order they were taken.
   const files = [...target.files].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }) || a.lastModified - b.lastModified);
   target.value = '';
+  if (!files.length) return;
   try {
-    $('status').textContent = 'Loading photos…';
-    photos = [];
-    for (const file of files) photos.push(await load(file));
-    selected = 0;
-    $('count').value = [16, 24, 36].includes(photos.length) ? photos.length : $('count').value;
+    const loaded = [];
+    for (const file of files) {
+      $('status').textContent = `Foto ${loaded.length + 1} von ${files.length} wird geladen …`;
+      loaded.push(await load(file));
+    }
+    reset();
+    photos = loaded;
     refresh();
   } catch (error) {
     fail(error);
@@ -113,25 +145,94 @@ $('bgfile').onchange = async ({ target }) => {
   }
 };
 
-function hint() {
-  const wanted = Number($('count').value);
-  $('hint').textContent = !background
-    ? 'First: take a photo WITHOUT the object.'
-    : photos.length < wanted
-      ? `Photo ${photos.length + 1} of ${wanted}. ${photos.length ? 'Turn the object a little counter-clockwise first.' : 'Put the object in the middle.'}`
-      : 'Full turn complete. Tap Done.';
-  $('shoot').disabled = Boolean(background) && photos.length >= wanted;
-}
+$('demo').onclick = async () => {
+  $('demo').disabled = true;
+  try {
+    $('status').textContent = 'Beispielfotos werden gezeichnet …';
+    await new Promise((r) => setTimeout(r, 30));
+    const demo = demoPhotos();
+    reset();
+    background = await load(demo.background);
+    for (const url of demo.photos) photos.push(await load(url));
+    $('zoom').value = demo.fovLong;
+    $('direction').value = '0';
+    $('flatTop').checked = $('flatBottom').checked = true;
+    refresh();
+    $('build').click();
+  } catch (error) {
+    fail(error);
+  } finally {
+    $('demo').disabled = false;
+  }
+};
 
-// How far the phone's back camera looks down, from the motion sensor.
-let tilt = null;
+$('clear').onclick = () => {
+  reset();
+  refresh();
+};
+$('sensitivity').oninput = drawPreview;
+
+// ---------- Camera ----------
+
 function onTilt({ beta, gamma }) {
   if (beta === null || gamma === null) return;
   const rad = Math.PI / 180;
   tilt = Math.asin(Math.cos(beta * rad) * Math.cos(gamma * rad)) / rad;
 }
 
+function hint(problem) {
+  const wanted = Number($('count').value);
+  const full = photos.length >= wanted;
+  const auto = $('auto').checked;
+  let text;
+  if (!background) text = 'Zuerst der leere Teller, ohne Gegenstand. Tippe auf „Foto machen“.';
+  else if (full) text = 'Einmal ganz herum. Tippe auf „Fertig“.';
+  else if (!photos.length) text = `Gegenstand in die Mitte stellen${auto ? ' und Hand wegnehmen.' : '.'}`;
+  else text = `Etwa ${Math.round(360 / wanted)}° weiterdrehen${auto ? ' und Hand wegnehmen.' : '.'}`;
+  $('hint').textContent = problem ?? text;
+  $('ringText').textContent = `${photos.length}/${wanted}`;
+  $('ring').style.setProperty('--part', Math.min(1, photos.length / wanted));
+  $('shoot').disabled = Boolean(background) && full;
+  $('undo').disabled = !background;
+}
+
+let shooting = false;
+async function shoot(automatic) {
+  if (shooting) return;
+  const wanted = Number($('count').value);
+  if (automatic && (!background || !$('auto').checked || photos.length >= wanted)) return;
+  shooting = true;
+  $('shoot').disabled = true;
+  try {
+    const photo = await load($('video'));
+    if (!background) {
+      background = photo;
+      measuredTilt = tilt;
+    } else {
+      const box = boundingBox(mask(photo), photo.width, photo.height);
+      const small = !box || box.area < photo.width * photo.height * 0.002;
+      if (automatic && (small || box.clipped)) {
+        beep(300);
+        hint(small ? 'Kein Gegenstand zu sehen.' : 'Hand oder Gegenstand ragt aus dem Bild. Bitte noch einmal bewegen.');
+        return;
+      }
+      photos.push(photo);
+    }
+    $('flash').classList.remove('on');
+    void $('flash').offsetWidth; // restart the animation
+    $('flash').classList.add('on');
+    beep(photos.length >= wanted ? 1320 : 880);
+    hint();
+  } catch (error) {
+    hint(`Das hat nicht geklappt: ${error.message}`);
+  } finally {
+    shooting = false;
+    $('shoot').disabled = Boolean(background) && photos.length >= wanted;
+  }
+}
+
 $('camera').onclick = async () => {
+  $('camera').disabled = true;
   try {
     // iPhones ask for permission, which must happen directly after the tap.
     await window.DeviceOrientationEvent?.requestPermission?.().catch(() => {});
@@ -142,145 +243,231 @@ $('camera').onclick = async () => {
     });
     // Apply 2× zoom where the browser allows it; otherwise note that we have 1×.
     const [track] = stream.getVideoTracks();
-    const zoom = $('zoom').value === '37' ? 2 : 1;
     try {
-      if (!(track.getCapabilities?.().zoom?.max >= zoom)) throw new Error('no zoom');
-      await track.applyConstraints({ advanced: [{ zoom }] });
+      if (!(track.getCapabilities?.().zoom?.max >= 2)) throw new Error('no zoom');
+      await track.applyConstraints({ advanced: [{ zoom: 2 }] });
+      $('zoom').value = '37';
     } catch {
       $('zoom').value = '67';
     }
     // Only now drop the old photos: opening the camera can fail.
-    photos = [];
-    background = null;
-    selected = 0;
+    reset();
     refresh();
     $('video').srcObject = stream;
     await $('video').play();
     hint();
     $('capture').showModal();
+    stopWatching = watchForStillness($('video'), () => shoot(true));
+    wakeLock = await navigator.wakeLock?.request('screen').catch(() => null);
+    if (!$('capture').open) wakeLock?.release();
   } catch (error) {
-    window.removeEventListener('deviceorientation', onTilt);
-    stream?.getTracks().forEach((t) => t.stop());
-    fail(new Error(`The camera could not be opened (${error.message}). Use “Choose photos” instead.`));
+    stopCamera();
+    fail(new Error(`Die Kamera ließ sich nicht öffnen (${error.message}). Nutze stattdessen „Fotos wählen“.`));
+  } finally {
+    $('camera').disabled = false;
   }
 };
 
-$('shoot').onclick = async () => {
-  $('shoot').disabled = true;
-  const photo = await load($('video'));
-  if (background) photos.push(photo);
-  else {
-    background = photo;
-    if (tilt !== null) {
-      $('elevation').value = Math.round(tilt);
-      $('elevation').oninput();
-    }
-  }
+function stopCamera() {
+  window.removeEventListener('deviceorientation', onTilt);
+  stopWatching?.();
+  stopWatching = null;
+  stream?.getTracks().forEach((t) => t.stop());
+  stream = null;
+  wakeLock?.release();
+  wakeLock = null;
+}
+
+$('shoot').onclick = () => shoot(false);
+$('undo').onclick = () => {
+  if (photos.length) photos.pop();
+  else background = null;
   hint();
 };
-
+$('count').onchange = $('auto').onchange = () => hint();
 $('done').onclick = () => $('capture').close();
 $('capture').onclose = () => {
-  window.removeEventListener('deviceorientation', onTilt);
-  stream?.getTracks().forEach((t) => t.stop());
+  stopCamera();
+  const wanted = Number($('count').value);
   refresh();
-};
-
-$('demo').onclick = async () => {
-  try {
-    $('status').textContent = 'Drawing example photos…';
-    const demo = demoPhotos({ count: 24 });
-    background = await load(demo.background);
-    photos = [];
-    for (const url of demo.photos) photos.push(await load(url));
-    selected = 0;
-    $('count').value = 24;
-    $('zoom').value = demo.fovLong;
-    $('elevation').value = demo.elevation;
-    $('elevation').oninput();
-    $('clockwise').checked = false;
-    $('flatBottom').checked = $('flatTop').checked = true;
-    refresh();
-  } catch (error) {
-    fail(error);
+  if (photos.length >= 8 && photos.length < wanted) {
+    $('status').textContent += ` Geplant waren ${wanted}: Ist der Teller nicht ganz herum, wird die Form falsch.`;
   }
 };
 
-$('clear').onclick = () => {
-  photos = [];
-  background = null;
-  refresh();
-};
-$('count').onchange = refresh;
-$('sensitivity').oninput = drawPreview;
-$('elevation').oninput = () => ($('elevationOut').textContent = `${$('elevation').value}°`);
+// ---------- Building ----------
 
-function showModel() {
+// The sharper photo, cut down to the object to save memory.
+async function cutOut(photo, box) {
+  const image = await createImageBitmap(photo.blob);
+  const scale = image.width / photo.width;
+  const margin = 4;
+  const x = Math.max(0, box.x0 - margin);
+  const y = Math.max(0, box.y0 - margin);
+  const w = Math.min(photo.width, box.x1 + 1 + margin) - x;
+  const h = Math.min(photo.height, box.y1 + 1 + margin) - y;
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(w * scale);
+  canvas.height = Math.round(h * scale);
+  const context = canvas.getContext('2d', { willReadFrequently: true });
+  context.drawImage(image, -x * scale, -y * scale);
+  image.close();
+  const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
+  return { x, y, scale, width: canvas.width, height: canvas.height, rgba: data };
+}
+
+function compute(views, options) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+    const finish = (action, value) => {
+      worker.terminate();
+      action(value);
+    };
+    worker.onerror = () => finish(reject, new Error('Die Berechnung ist abgebrochen. Versuche den Detailgrad „Schnell“.'));
+    worker.onmessage = ({ data }) => {
+      if (data.progress) {
+        $('progress').value = data.progress.value;
+        $('status').textContent = `${data.progress.label} …`;
+      } else if (data.error) finish(reject, new Error(data.error));
+      else finish(resolve, data.model);
+    };
+    worker.postMessage({ views, options }, views.flatMap((v) => [v.mask.buffer, v.tex.rgba.buffer]));
+  });
+}
+
+function describe({ error, dropped }, clipped) {
+  const notes = [];
+  if (error < 1) notes.push('✓ Die Fotos passen sehr gut zusammen.');
+  else if (error < 2.2) notes.push('Die Fotos passen einigermaßen zusammen.');
+  else notes.push('Die Fotos passen schlecht zusammen. Hat das Handy gewackelt? Sind die Umrisse sauber?');
+  if (dropped.length) notes.push(`Nicht benutzt, weil unpassend: Foto ${dropped.join(', ')}.`);
+  if (clipped) notes.push(`Auf ${clipped} Fotos berührt der Umriss den Bildrand; dort kann etwas fehlen.`);
+  return notes.join(' ');
+}
+
+$('build').onclick = async () => {
+  $('build').disabled = $('clear').disabled = true;
+  $('progress').hidden = false;
+  $('progress').value = 0;
+  try {
+    const views = [];
+    let clipped = 0;
+    for (const [i, photo] of photos.entries()) {
+      $('status').textContent = 'Umrisse werden gesucht …';
+      const m = mask(photo);
+      const box = boundingBox(m, photo.width, photo.height);
+      if (!box) throw new Error(`Auf Foto ${i + 1} wurde kein Gegenstand gefunden.`);
+      if (box.clipped) clipped++;
+      views.push({ width: photo.width, height: photo.height, mask: m, tex: await cutOut(photo, box) });
+    }
+    const model = await compute(views, {
+      fovLong: Number($('zoom').value),
+      elevation: measuredTilt ?? 15,
+      elevationSure: measuredTilt !== null,
+      direction: Number($('direction').value),
+      flatBottom: $('flatBottom').checked,
+      flatTop: $('flatTop').checked,
+      resolution: Number($('resolution').value),
+    });
+    const { atlas, report } = model;
+    const canvas = document.createElement('canvas');
+    canvas.width = atlas.width;
+    canvas.height = atlas.height;
+    canvas.getContext('2d').putImageData(new ImageData(atlas.rgba, atlas.width, atlas.height), 0, 0);
+    const picture = new Uint8Array(await (await encode(canvas, 0.9)).arrayBuffer());
+    await showModel(toGlb(model, picture));
+    $('report').textContent = describe(report, clipped);
+    $('report').dataset.report = JSON.stringify(report);
+    $('status').textContent = 'Fertig.';
+    await keep();
+  } catch (error) {
+    fail(error);
+  } finally {
+    $('build').disabled = $('clear').disabled = false;
+    $('progress').hidden = true;
+  }
+};
+
+// ---------- Models ----------
+
+async function showModel(bytes) {
+  const wasHidden = $('result').hidden;
   $('result').hidden = false;
-  viewer ??= createViewer($('viewer'));
-  viewer.show(model);
+  try {
+    viewer ??= createViewer($('viewer'));
+    await viewer.show(bytes);
+  } catch (error) {
+    $('result').hidden = wasHidden;
+    throw error;
+  }
+  glb = bytes;
+  $('report').textContent = '';
   $('result').scrollIntoView({ behavior: 'smooth' });
 }
+
+async function keep() {
+  try {
+    await saveModel({ date: Date.now(), thumb: viewer.snapshot(), glb });
+    navigator.storage?.persist?.();
+  } catch (error) {
+    console.warn(error);
+    $('report').textContent += ' Das Modell konnte nicht auf dem Handy aufbewahrt werden (Speicher voll?). Bitte teilen oder speichern.';
+  }
+  await listAll();
+}
+
+async function listAll() {
+  let models = [];
+  try {
+    models = (await listModels()).reverse();
+  } catch (error) {
+    console.warn(error); // private browsing, for example
+  }
+  $('empty').hidden = models.length > 0;
+  $('models').replaceChildren(
+    ...models.map((entry) => {
+      const item = document.createElement('li');
+      const show = document.createElement('button');
+      const img = new Image();
+      const label = document.createElement('span');
+      const remove = document.createElement('button');
+      show.className = 'show';
+      img.src = entry.thumb;
+      img.alt = '3D-Modell';
+      label.textContent = new Date(entry.date).toLocaleString('de', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+      show.append(img, label);
+      show.onclick = () => showModel(entry.glb).catch(fail);
+      remove.className = 'delete';
+      remove.textContent = 'Löschen';
+      remove.onclick = async () => {
+        if (!confirm('Dieses Modell endgültig löschen?')) return;
+        await deleteModel(entry.id).catch(fail);
+        listAll();
+      };
+      item.append(show, remove);
+      return item;
+    }),
+  );
+}
+listAll();
 
 $('open').onchange = async ({ target }) => {
   const [file] = target.files;
   target.value = '';
   if (!file) return;
+  $('appHint').textContent = '';
   try {
-    model = fromGlb(await file.arrayBuffer());
-    $('appHint').textContent = '';
-    showModel();
+    await showModel(new Uint8Array(await file.arrayBuffer()));
   } catch (error) {
-    $('appHint').textContent = `Sorry: ${error.message}`;
+    console.warn(error);
+    $('appHint').textContent = 'Diese Datei lässt sich nicht öffnen. Es muss eine 3D-Datei mit der Endung .glb sein.';
+    return;
   }
-};
-
-$('build').onclick = () => {
-  $('build').disabled = true;
-  $('progress').hidden = false;
-  $('progress').value = 0;
-  const views = photos.map((p) => ({ width: p.width, height: p.height, rgba: p.rgba, mask: mask(p) }));
-  const clipped = views.filter((v) => boundingBox(v.mask, v.width, v.height)?.clipped).length;
-  const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
-  const finish = (message) => {
-    worker.terminate();
-    $('build').disabled = false;
-    $('progress').hidden = true;
-    $('status').textContent = message;
-  };
-  worker.onerror = () => finish('Sorry: the calculation failed. Try the “Fast” detail setting.');
-  worker.onmessage = ({ data }) => {
-    if (data.progress) {
-      $('progress').value = data.progress.value;
-      $('status').textContent = `${data.progress.label}…`;
-    } else if (data.error) {
-      finish(`Sorry: ${data.error}`);
-    } else {
-      model = data.model;
-      finish(
-        clipped
-          ? `Done, but in ${clipped} photos the outline touches the picture edge, so parts may be missing.`
-          : 'Done.',
-      );
-      showModel();
-    }
-  };
-  worker.postMessage({
-    views,
-    options: {
-      fovLong: Number($('zoom').value),
-      elevation: Number($('elevation').value),
-      direction: $('clockwise').checked ? -1 : 1,
-      flatBottom: $('flatBottom').checked,
-      flatTop: $('flatTop').checked,
-      forgive: $('forgive').checked,
-      resolution: Number($('resolution').value),
-    },
-  });
+  await keep();
 };
 
 $('save').onclick = async () => {
-  const file = new File([toGlb(model)], 'model.glb', { type: 'model/gltf-binary' });
+  const file = new File([glb], '3d-modell.glb', { type: 'model/gltf-binary' });
   if (navigator.canShare?.({ files: [file] })) {
     try {
       await navigator.share({ files: [file] });

@@ -1,45 +1,35 @@
-# Photo to 3D
+# Foto zu 3D
 
-A web app that turns photos of an object into a 3D model you can turn with your
-finger. Everything is calculated on the phone; photos are never uploaded.
+Eine Web-App, die aus Fotos eines Gegenstands ein 3D-Modell macht, das man mit dem
+Finger drehen kann. Alles wird auf dem Handy berechnet, Fotos werden nie hochgeladen.
 
-## Put it on your phone
+## Aufs Handy bringen
 
-1. On GitHub open **Settings → Pages**.
-2. Under *Build and deployment* choose **Deploy from a branch**, pick
-   the branch `main` and the folder `/ (root)`, then **Save**.
-3. After a minute or two the page shows an address. Open it on your phone.
-4. Tap **Install app**. On an iPhone, use Safari: Share symbol → *Add to Home
-   Screen*. The app then has its own icon and works without internet.
+1. Auf GitHub **Settings → Pages** öffnen.
+2. **Deploy from a branch** wählen, dann `main` und `/ (root)`, dann **Save**.
+3. Nach ein bis zwei Minuten steht dort eine Adresse. Auf dem Handy öffnen.
+4. **Installieren** tippen. Auf dem iPhone in Safari: Teilen-Symbol → *Zum
+   Home-Bildschirm*. Danach funktioniert die App auch ohne Internet.
 
-## Share
+## Aufnehmen
 
-- **Share app** sends the link, so others can install it too.
-- **Share or save 3D file** passes on a model (`.glb`). Others can view it with
-  **Open 3D file** in this app, or in other 3D programs.
+1. Runder Teller vor einfarbigem Hintergrund, dessen Farbe im Gegenstand nicht
+   vorkommt. Helles, gleichmäßiges Licht.
+2. Handy fest anlehnen, etwas höher als der Gegenstand.
+3. **Mit der Kamera aufnehmen**: zuerst den leeren Teller fotografieren.
+4. Gegenstand in die Mitte stellen. Die App löst von selbst aus, sobald die Hand
+   weg ist. Teller Schritt für Schritt einmal ganz herumdrehen.
+5. Umrisse prüfen, **3D-Modell erstellen**.
 
-The app itself is then public, your photos are not. For a private repository,
-GitHub Pages needs a paid GitHub plan.
+Kameraneigung, Drehrichtung und ungleiche Drehschritte findet die App selbst heraus.
 
-## Take the photos
+## Grenzen
 
-The phone stays still and the object turns, standing on a round plate:
-
-1. Plain background in a colour that differs from the object, bright even light.
-2. Lean the phone so it cannot move, about level with the object.
-3. Tap **Use camera**. The first photo is the scene *without* the object.
-4. Add the object, then photograph it in equal steps through one full turn,
-   counter-clockwise seen from above.
-5. Check that the outlines are clean, then tap **Make 3D model**.
-
-**Try an example** shows the whole process without a camera.
-
-## Limits
-
-- The shape comes from outlines ("visual hull"), so hollows such as the inside of
-  a cup are filled in.
-- Glass, mirrors and objects in the background's colour do not work well.
-- The model has the right proportions but no real-world size.
+- Die Form entsteht aus Umrissen. Vertiefungen, etwa das Innere einer Tasse, werden
+  ausgefüllt.
+- Glas, Spiegelndes und Dinge in der Farbe des Hintergrunds gelingen schlecht.
+- Die Unterseite ist auf keinem Foto zu sehen und bleibt einfarbig.
+- Die Proportionen stimmen, die wirkliche Größe ist unbekannt.
 
 ## For developers
 
@@ -48,13 +38,19 @@ Plain JavaScript without a build step. Serve the folder with any web server, e.g
 
 | File | Purpose |
 | --- | --- |
-| `js/app.js` | User interface, camera, photo import |
+| `js/app.js` | User interface, photo import, camera |
+| `js/capture.js` | Hands-free shutter |
 | `js/segment.js` | Finds the object's outline in a photo |
 | `js/geometry.js` | Camera and turntable model |
-| `js/carve.js` | Carves the shape, builds and colours the mesh |
-| `js/viewer.js`, `js/glb.js` | 3D view and `.glb` export |
+| `js/calibrate.js` | Finds camera tilt, axis and turning angles from the outlines |
+| `js/pattern.js` | Refines the angles by following the surface pattern |
+| `js/carve.js` | Carves the shape and builds the mesh |
+| `js/texture.js` | Covers the mesh with the photos |
+| `js/viewer.js`, `js/glb.js`, `js/store.js` | 3D view, `.glb` export, saved models |
 | `js/install.js`, `sw.js`, `manifest.webmanifest` | Installing, sharing, offline use |
 | `js/demo.js` | Draws the example photos |
+
+When adding a file, also list it in `sw.js` and raise the cache number there.
 
 Test (needs Playwright with Chromium): `node test/e2e.mjs`
 

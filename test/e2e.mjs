@@ -31,11 +31,21 @@ try {
   page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
   await page.click('#demo');
-  await page.waitForSelector('#settings:not([hidden])');
   const started = Date.now();
-  await page.click('#build');
-  await page.waitForSelector('#result:not([hidden])', { timeout: 120000 });
+  await page.waitForFunction(() => document.getElementById('report').dataset.report, null, { timeout: 90000 });
   console.log(`built in ${Date.now() - started} ms`);
+  // The example is taken with a 17° tilt, 1.5° roll and uneven steps; the app must find out.
+  const report = JSON.parse(await page.getAttribute('#report', 'data-report'));
+  // Angles of the example photos as drawn in js/demo.js, compared in degrees.
+  const drawn = Array.from({ length: 24 }, (_, i) => 15 * (i + 0.3 * Math.sin(i * 2.4) + 0.12 * Math.sin(i * 5.1)));
+  const off = report.offsets.map((o, i) => 15 * report.span * i + (o * 180) / Math.PI - drawn[i]);
+  const mean = off.reduce((a, b) => a + b) / 24;
+  const worst = Math.max(...off.map((o) => Math.abs(o - mean)));
+  console.log({ ...report, offsets: undefined, worstAngle: worst });
+  assert.ok(worst < 2.5, 'turning angles found');
+  assert.equal(report.direction, 1);
+  assert.ok(report.error < 1, 'photos fit together');
+  assert.ok(Math.abs(report.elevation - 17) < 4, 'tilt found');
   const [download] = await Promise.all([page.waitForEvent('download'), page.click('#save')]);
   const glb = await readFile(await download.path());
   assert.equal(glb.toString('ascii', 0, 4), 'glTF');
@@ -44,18 +54,26 @@ try {
   const { min, max, count } = json.accessors[0];
   const [w, h, d] = [0, 1, 2].map((k) => max[k] - min[k]);
   console.log({ vertices: count, width: w, height: h, depth: d });
-  // The example mug with handle is 0.32 wide, 0.22 high and 0.237 deep.
-  assert.ok(Math.abs(h / w - 0.22 / 0.32) < 0.05, 'height/width');
-  assert.ok(Math.abs(d / w - 0.237 / 0.32) < 0.05, 'depth/width');
+  // The example mug with handle is 0.318 wide, 0.22 high and 0.2 deep.
+  assert.ok(Math.abs(h / w - 0.22 / 0.318) < 0.05, 'height/width');
+  assert.ok(Math.abs(d / w - 0.2 / 0.318) < 0.05, 'depth/width');
+  // Volume of the mesh: notices holes and missing parts that the outer size hides.
+  const start = 28 + glb.readUInt32LE(12);
+  const read = (i, Type) => new Type(new Uint8Array(glb.subarray(start + json.bufferViews[i].byteOffset, start + json.bufferViews[i].byteOffset + json.bufferViews[i].byteLength)).buffer);
+  const [at, index] = [read(0, Float32Array), read(3, Uint32Array)];
+  let volume = 0;
+  for (let t = 0; t < index.length; t += 3) {
+    const [a, b, c] = [0, 1, 2].map((k) => at.subarray(index[t + k] * 3, index[t + k] * 3 + 3));
+    volume += (a[0] * (b[1] * c[2] - b[2] * c[1]) + a[1] * (b[2] * c[0] - b[0] * c[2]) + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6;
+  }
+  const real = ((Math.PI * 0.22 * (0.1 ** 2 + 0.1 * 0.085 + 0.085 ** 2)) / 3 + 0.8 * 2 * Math.PI ** 2 * 0.06 * 0.018 ** 2) / 0.318 ** 3;
+  console.log({ volume, real });
+  assert.ok(Math.abs(volume / real - 1) < 0.12, 'volume');
   if (process.argv[2]) {
     await page.locator('#result').scrollIntoViewIfNeeded();
     await page.waitForTimeout(800);
     await page.screenshot({ path: process.argv[2] });
   }
-  await page.click('#clockwise'); // wrong direction must not crash
-  await page.click('#build');
-  await page.waitForSelector('#build:not([disabled])', { timeout: 120000 });
-
   // The installed app must start and open a saved model without internet.
   await page.evaluate(() => navigator.serviceWorker.ready);
   const cdp = await page.context().newCDPSession(page);
@@ -66,9 +84,10 @@ try {
   await page.reload();
   const pick = (buffer) => page.setInputFiles('#open', { name: 'model.glb', mimeType: 'model/gltf-binary', buffer });
   await pick(Buffer.from('something else entirely'));
-  await page.waitForFunction(() => document.getElementById('appHint').textContent.includes('not a 3D file'));
+  await page.waitForFunction(() => document.getElementById('appHint').textContent.includes('nicht öffnen'));
+  assert.equal(await page.locator('#models li').count(), 1, 'model was kept');
   await pick(glb);
-  await page.waitForSelector('#result:not([hidden])');
+  await page.waitForFunction(() => document.querySelectorAll('#models li').length === 2);
   const [again] = await Promise.all([page.waitForEvent('download'), page.click('#save')]);
   assert.ok(glb.equals(await readFile(await again.path())), 'open + save keeps the model');
   await page.click('#shareApp');

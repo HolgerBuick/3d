@@ -1,7 +1,8 @@
 {
-  "name": "Photo to 3D",
-  "short_name": "Photo to 3D",
-  "description": "Turn photos of an object into a 3D model, right on your phone.",
+  "lang": "de",
+  "name": "Foto zu 3D",
+  "short_name": "Foto zu 3D",
+  "description": "Macht aus Fotos eines Gegenstands ein 3D-Modell, direkt auf dem Handy.",
   "id": "./",
   "start_url": "./",
   "scope": "./",

@@ -146,9 +146,16 @@ export function segment(rgba, background, width, height, sensitivity = 0) {
     if (part.pixels.length < largest * 0.2) for (const p of part.pixels) mask[p] = 0;
     else area += part.pixels.length;
   }
-  // Fill pinholes only: real openings, like a cup handle, must stay open.
+  // Real openings, like a cup handle, must stay open: they show exactly the
+  // background. Light print on the object only resembles it, and gets filled.
+  const outside = [];
+  for (let p = 0; p < diff.length; p += 7) if (!mask[p]) outside.push(diff[p]);
+  const usual = outside.length ? median(outside) : 0;
+  const filled = (hole) =>
+    hole.pixels.length < area * 0.004 ||
+    (background && median(hole.pixels.map((p) => diff[p])) > usual * 1.8 + 2.5);
   for (const hole of regions(mask, width, 0)) {
-    if (!hole.border && hole.pixels.length < area * 0.004) for (const p of hole.pixels) mask[p] = 1;
+    if (!hole.border && filled(hole)) for (const p of hole.pixels) mask[p] = 1;
   }
   return mask;
 }

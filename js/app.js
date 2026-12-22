@@ -62,7 +62,7 @@ async function develop(large) {
 
 // ---------- Keeping the work safe ----------
 
-const SETTINGS = ['sensitivity', 'hollow', 'flatTop', 'flatBottom', 'zoom', 'direction', 'resolution', 'method'];
+const SETTINGS = ['sensitivity', 'hollow', 'deepen', 'flatTop', 'flatBottom', 'zoom', 'direction', 'resolution', 'method'];
 let attempt = 0; // 0: not building; otherwise how often this build was started
 let restored = false;
 let saving = Promise.resolve();
@@ -134,7 +134,7 @@ async function restore() {
   }
   rounds = found;
   round = rounds.at(-1);
-  for (const [id, value] of Object.entries(work.settings)) $(id)[$(id).type === 'checkbox' ? 'checked' : 'value'] = value;
+  for (const [id, value] of Object.entries(work.settings)) if ($(id)) $(id)[$(id).type === 'checkbox' ? 'checked' : 'value'] = value;
   refresh();
   if (work.attempt && work.attempt < 3) {
     build(work.attempt + 1);
@@ -704,6 +704,7 @@ async function build(count) {
       flatBottom: $('flatBottom').checked,
       flatTop: $('flatTop').checked,
       hollow: Number($('hollow').value),
+      deepen: $('deepen').checked,
       resolution: Number($('resolution').value),
     });
     const { atlas, report } = model;

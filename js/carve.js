@@ -4,6 +4,7 @@ import { axisHeightAtRow, eyePosition, photoMatrix, toFirst } from './geometry.j
 import { boundingBox } from './segment.js';
 import { calibrate, sample, signedDistance } from './calibrate.js';
 import { align } from './align.js';
+import { deepen } from './depth.js';
 import { measureTurns } from './pattern.js';
 import { paint } from './texture.js';
 
@@ -352,7 +353,7 @@ export function readRound({ photos: input, first, ...hint }, common, progress = 
 //   tex: { x, y, scale, width, height, rgba }  sharper cut-out for the surface;
 //        x, y is its corner in mask pixels, scale its pixels per mask pixel
 // Returns the textured mesh plus a report about the photos.
-export function reconstruct(rounds, options, progress = () => {}) {
+export async function reconstruct(rounds, options, progress = () => {}) {
   return combine(
     rounds.map((round, r) => readRound(round, options, (f) => progress('Kamera und Drehung werden bestimmt', (0.5 * (r + f)) / rounds.length))),
     options,
@@ -361,7 +362,8 @@ export function reconstruct(rounds, options, progress = () => {}) {
 }
 
 // read: results of readRound, one per round.
-export function combine(read, options, progress = () => {}) {
+// helpers: see deepen() in depth.js.
+export async function combine(read, options, progress = () => {}, helpers = []) {
   const [main, extra] = read;
   let { views } = main;
   const cameras = [main.camera];
@@ -392,10 +394,18 @@ export function combine(read, options, progress = () => {}) {
     }
   }
 
-  const grid = carve(views, main.space, options.resolution, (f) => progress('Die Form wird geschnitzt', 0.62 + f * 0.16));
+  const grid = carve(views, main.space, options.resolution, (f) => progress('Die Form wird geschnitzt', 0.62 + f * 0.08));
   if (options.flatBottom) flatten(grid, cameras, false);
   if (options.flatTop || options.hollow) flatten(grid, cameras, true);
-  if (options.hollow) hollow(grid, options.hollow);
+  const whole = options.hollow ? { ...grid, field: Float32Array.from(grid.field) } : null;
+  if (options.deepen) {
+    progress('Vertiefungen werden gemessen', 0.7);
+    await deepen(second?.used ? [main.views, extra.views] : [main.views], grid, helpers);
+  }
+  if (whole) {
+    hollow(whole, options.hollow);
+    whole.field.forEach((v, i) => (grid.field[i] = Math.min(grid.field[i], v)));
+  }
   progress('Die Oberfläche entsteht', 0.78);
   const shape = mesh(grid);
   if (!shape.indices.length) {

@@ -45,7 +45,7 @@
           <li>Drehe den Teller ein Stück weiter und nimm die Hand weg: Es piept, das nächste Foto ist gemacht.</li>
           <li>Immer in dieselbe Richtung, bis er einmal ganz herum ist. Die Schritte müssen nur ungefähr gleich sein.</li>
         </ol>
-        <p>Gut geeignet: matte, bunte Dinge. Schlecht: Glas, Spiegelndes, sehr Dünnes. Bei Tassen und Schalen wähle „Innen hohl“; die Wandstärke ist geschätzt. Andere Vertiefungen werden ausgefüllt.</p>
+        <p>Gut geeignet: matte, bunte Dinge. Schlecht: Glas, Spiegelndes, sehr Dünnes. Vertiefungen misst die App selbst, wenn sie auf mehreren Fotos gut zu sehen und gemustert sind. Bei glatten, einfarbigen Tassen und Schalen wähle „Innen hohl“; die Wandstärke ist dann geschätzt.</p>
       </details>
       <p id="status" role="status"></p>
       <p id="staying" class="quiet" role="status" hidden></p>
@@ -78,6 +78,7 @@
         <label class="field">Detailgrad
           <select id="resolution"><option value="100">Schnell</option><option value="150" selected>Normal</option><option value="210">Fein (langsam)</option></select>
         </label>
+        <label class="check"><input id="deepen" type="checkbox" checked> Vertiefungen aus den Fotos messen</label>
         <label class="field">Drehrichtung von oben gesehen
           <select id="direction"><option value="0" selected>Automatisch</option><option value="1">Gegen den Uhrzeigersinn</option><option value="-1">Im Uhrzeigersinn</option></select>
         </label>

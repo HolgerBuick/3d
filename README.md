@@ -35,8 +35,9 @@ zu einer anderen App beendet, macht sie beim nächsten Öffnen dort weiter.
 
 ## Grenzen
 
-- Die Form entsteht aus Umrissen. Vertiefungen werden ausgefüllt. Bei „Innen hohl“
-  ist die Wandstärke geschätzt, nicht gemessen.
+- Vertiefungen misst die App, indem sie benachbarte Fotos vergleicht. Dafür müssen
+  sie gemustert und auf mehreren Fotos gut zu sehen sein. Sonst werden sie ausgefüllt.
+  Bei „Innen hohl“ ist die Wandstärke geschätzt, nicht gemessen.
 - Mit dem Handy um den Gegenstand herumzulaufen funktioniert nicht.
 - Glas und Spiegelndes gelingen schlecht.
 - Die Unterseite ist auf keinem Foto zu sehen und bleibt einfarbig.
@@ -59,6 +60,7 @@ Plain JavaScript without a build step. Serve the folder with any web server, e.g
 | `js/pattern.js` | Refines the angles by following the surface pattern |
 | `js/align.js` | Fits the second round of photos to the first |
 | `js/carve.js` | Carves the shape and builds the mesh |
+| `js/depth.js` | Measures hollows by comparing neighbouring photos |
 | `js/texture.js` | Covers the mesh with the photos |
 | `js/viewer.js`, `js/glb.js`, `js/store.js` | 3D view, `.glb` export, saved models and work in progress |
 | `js/install.js`, `sw.js`, `manifest.webmanifest` | Installing, sharing, offline use |
@@ -67,7 +69,7 @@ Plain JavaScript without a build step. Serve the folder with any web server, e.g
 When adding a file, also list it in `sw.js` and raise the cache number there.
 
 Test (needs Playwright with Chromium): `node test/e2e.mjs`.
-Being closed midway: `node test/resume.mjs`. Bad input (Node only): `node test/robust.mjs`
+Hollows (Node only): `node test/depth.mjs`. Being closed midway: `node test/resume.mjs`. Bad input (Node only): `node test/robust.mjs`
 
 [three.js](https://threejs.org) is included in `vendor/` under the MIT licence,
 [MediaPipe](https://github.com/google-ai-edge/mediapipe) Tasks Vision 0.10.14 with its

@@ -24,8 +24,8 @@ for (let round = 0; round < 40; round++) {
   });
   const elevation = [15, 45, 70][round % 3];
   try {
-    reconstruct([{ photos, first: 1, elevation, elevationSure: round % 2 === 0, fovLong: 67 }], {
-      direction: 0, flatTop: false, flatBottom: true, hollow: 0, resolution: 60,
+    await reconstruct([{ photos, first: 1, elevation, elevationSure: round % 2 === 0, fovLong: 67 }], {
+      direction: 0, flatTop: false, flatBottom: true, hollow: 0, deepen: true, resolution: 60,
     });
     seen.model++;
   } catch (error) {

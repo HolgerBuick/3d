@@ -71,3 +71,4 @@ video { flex: 1; min-height: 0; width: 100%; object-fit: contain; }
 #flash.on { animation: flash .3s; }
 @keyframes flash { from { opacity: .8; } }
 #preview { cursor: crosshair; }
+.button:has(input:disabled) { opacity: .5; }

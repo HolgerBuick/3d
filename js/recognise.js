@@ -15,6 +15,13 @@ export function loadRecogniser() {
   return engine;
 }
 
+// Gives its memory (well over 100 MB) back; it is loaded again when needed.
+export async function releaseRecogniser() {
+  const old = engine;
+  engine = null;
+  await old?.then((segmenter) => segmenter.close()).catch(() => {});
+}
+
 // How surely each pixel belongs to the thing at `point` (0..1 of width and
 // height): 0 = not at all, 255 = certainly.
 export async function recognise({ rgba, width, height }, point) {

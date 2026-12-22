@@ -2,9 +2,11 @@ import { segment, outline, complete, boundingBox } from './segment.js';
 import { createViewer } from './viewer.js';
 import { demoPhotos } from './demo.js';
 import { toGlb } from './glb.js';
-import { recognise, loadRecogniser } from './recognise.js';
+import { recognise, loadRecogniser, releaseRecogniser } from './recognise.js';
 import { watchForStillness, beep } from './capture.js';
-import { saveModel, listModels, deleteModel } from './store.js';
+import {
+  saveModel, listModels, deleteModel, savePhoto, readPhoto, listPhotoIds, deletePhoto, saveWork, readWork,
+} from './store.js';
 
 const $ = (id) => document.getElementById(id);
 const OUTLINE_SIDE = 640; // longest side of the copy used for finding outlines
@@ -13,7 +15,8 @@ const PHOTO_SIDE = 1600; // longest side of the copy used for the surface
 // Up to two full turns, the second from further up. Each:
 //   photos: [{ width, height, rgba, blob, url }], background: photo or null,
 //   tilt: degrees the camera looked down, or null if unknown,
-//   point: where in the picture the object is, 0..1
+//   point: where in the picture the object is, 0..1,
+//   planned: number of photos wanted, when taken with the camera
 let rounds = [];
 let round = null; // the one being photographed or inspected
 let selected = 0; // photo within `round`
@@ -54,6 +57,115 @@ async function load(source) {
   const blob = await encode(large.canvas, 0.92);
   return { width, height, rgba: small.context.getImageData(0, 0, width, height).data, blob, url: small.canvas.toDataURL('image/jpeg', 0.7) };
 }
+
+// ---------- Keeping the work safe ----------
+
+const SETTINGS = ['sensitivity', 'hollow', 'flatTop', 'flatBottom', 'zoom', 'direction', 'resolution', 'method'];
+let attempt = 0; // 0: not building; otherwise how often this build was started
+let restored = false;
+let saving = Promise.resolve();
+
+// Stores photos and settings one after the other; only new photos cost time.
+function save() {
+  if (!restored) return saving;
+  saving = saving.then(async () => {
+    const all = rounds.flatMap((r) => [...r.photos, r.background].filter(Boolean));
+    const work = {
+      attempt,
+      settings: Object.fromEntries(SETTINGS.map((id) => [id, $(id).type === 'checkbox' ? $(id).checked : $(id).value])),
+      rounds: rounds.map(({ photos, background, tilt, point, planned, example }) => ({
+        photos: photos.map((p) => (p.id ??= newId())), background: background && (background.id ??= newId()), tilt, point, planned, example,
+      })),
+    };
+    for (const photo of all) {
+      const { id, sure = null, url, blob } = photo;
+      if (photo.stored === sure) continue;
+      await savePhoto({ id, sure, url, jpeg: await blob.arrayBuffer() });
+      photo.stored = sure;
+    }
+    await saveWork(work);
+    const used = new Set(work.rounds.flatMap((r) => [...r.photos, r.background]));
+    for (const id of await listPhotoIds()) if (!used.has(id)) await deletePhoto(id);
+  }).catch((error) => {
+    console.warn(error);
+    $('unsafe').hidden = false;
+  });
+  return saving;
+}
+const newId = () => `${Date.now()}-${Math.random()}`;
+
+async function readBack(id) {
+  const entry = id && (await readPhoto(id));
+  if (!entry) return null;
+  const blob = new Blob([entry.jpeg], { type: 'image/jpeg' });
+  const image = await createImageBitmap(blob);
+  const small = shrink(image, image.width, image.height, OUTLINE_SIDE);
+  image.close();
+  const { width, height } = small.canvas;
+  const { data } = small.context.getImageData(0, 0, width, height);
+  return { id, width, height, rgba: data, blob, url: entry.url, sure: entry.sure, stored: entry.sure };
+}
+
+// After the phone has thrown the app out of memory: carry on where it was.
+async function restore() {
+  let work = null;
+  const found = [];
+  try {
+    work = await readWork();
+    if (work?.rounds.length) $('status').textContent = 'Deine Fotos werden wiederhergestellt …';
+    for (const r of work?.rounds ?? []) {
+      const photos = [];
+      for (const id of r.photos) {
+        const photo = await readBack(id);
+        if (photo) photos.push(photo);
+      }
+      if (photos.length || !found.length) found.push({ ...r, photos, background: await readBack(r.background) });
+    }
+  } catch (error) {
+    console.warn(error); // private browsing, for example
+  }
+  restored = true;
+  if (rounds.length) return save(); // something new was started meanwhile
+  if (!found.some((r) => r.photos.length)) {
+    $('status').textContent = '';
+    return;
+  }
+  rounds = found;
+  round = rounds.at(-1);
+  for (const [id, value] of Object.entries(work.settings)) $(id)[$(id).type === 'checkbox' ? 'checked' : 'value'] = value;
+  refresh();
+  if (work.attempt && work.attempt < 3) {
+    build(work.attempt + 1);
+  } else if (work.attempt) {
+    attempt = 0;
+    save();
+    $('status').textContent += ' Die Berechnung wurde mehrmals unterbrochen. Deine Fotos sind noch da. Lass die App beim Erstellen offen oder wähle unter „Mehr Einstellungen“ den Detailgrad „Schnell“.';
+  } else {
+    $('status').textContent += ' Sie sind noch vom letzten Mal da.';
+  }
+}
+
+// Keeps the screen on; the phone cancels this whenever the app is left.
+async function stayAwake() {
+  if (wakeLock && !wakeLock.released) return;
+  const lock = (await navigator.wakeLock?.request('screen').catch(() => null)) ?? null;
+  if (attempt || $('capture').open) wakeLock = lock;
+  else lock?.release();
+}
+
+function maySleep() {
+  if (attempt || $('capture').open) return;
+  wakeLock?.release();
+  wakeLock = null;
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') return;
+  if (attempt || $('capture').open) stayAwake();
+  // Some phones switch the camera off meanwhile.
+  if ($('capture').open && stream?.getVideoTracks()[0].readyState === 'ended') $('capture').close();
+  else if ($('capture').open) $('video').play().catch(() => {});
+});
 
 const sameSize = (a, b) => a.width === b.width && a.height === b.height;
 
@@ -110,6 +222,7 @@ $('preview').onclick = (event) => {
   const area = $('preview').getBoundingClientRect();
   round.point = [(event.clientX - area.left) / area.width, (event.clientY - area.top) / area.height];
   for (const photo of round.photos) photo.sure = null;
+  save();
   drawPreview();
 };
 
@@ -121,7 +234,10 @@ async function outlines(r, tell) {
   for (const [i, photo] of r.photos.entries()) {
     tell(i);
     await new Promise((resume) => setTimeout(resume));
-    await study(photo, r);
+    if (smart(r) && !photo.sure) {
+      await study(photo, r);
+      save();
+    }
     masks.push(mask(photo, r));
   }
   if (!smart(r)) return masks;
@@ -192,6 +308,9 @@ function refresh() {
   );
   $('settings').hidden = !rounds.length || !usable(rounds[0]);
   $('second').hidden = rounds.length > 1;
+  const last = rounds.at(-1);
+  $('resume').hidden = !last?.photos.length || !(last.planned > last.photos.length);
+  save();
   if (!$('settings').hidden) drawPreview();
 }
 
@@ -242,6 +361,7 @@ $('bgfile').onchange = async ({ target }) => {
 };
 
 $('demo').onclick = async () => {
+  if (rounds.some((r) => r.photos.length && !r.example) && !confirm('Das Beispiel ersetzt deine Fotos. Fortfahren?')) return;
   $('demo').disabled = true;
   try {
     $('status').textContent = 'Beispielfotos werden gezeichnet …';
@@ -263,7 +383,7 @@ $('demo').onclick = async () => {
   } catch (error) {
     fail(error);
   } finally {
-    $('demo').disabled = false;
+    $('demo').disabled = attempt > 0;
   }
 };
 
@@ -273,6 +393,7 @@ $('clear').onclick = () => {
   refresh();
 };
 $('sensitivity').oninput = $('method').onchange = drawPreview;
+for (const id of SETTINGS) $(id).addEventListener('change', save);
 
 // ---------- Camera ----------
 
@@ -330,6 +451,8 @@ async function shoot(automatic) {
       }
       photos.push(photo);
     }
+    save();
+    if (photos.length === 1) navigator.storage?.persist?.();
     $('flash').classList.remove('on');
     void $('flash').offsetWidth; // restart the animation
     $('flash').classList.add('on');
@@ -343,8 +466,9 @@ async function shoot(automatic) {
   }
 }
 
-async function photograph(index) {
-  $('camera').disabled = $('second2').disabled = true;
+// again: add to the photos of the last round instead of starting a new one
+async function photograph(index, again = false) {
+  $('camera').disabled = $('second2').disabled = $('resume2').disabled = true;
   const model = smart({}) ? loadRecogniser() : null;
   model?.catch(() => {}); // dealt with below
   try {
@@ -374,8 +498,13 @@ async function photograph(index) {
     }
     // Only now drop the old photos: opening the camera can fail.
     const kept = [...rounds];
-    begin(index);
-    $('count').value = index ? '16' : '24';
+    if (again) {
+      round = rounds.at(-1);
+      $('count').value = String(round.planned);
+    } else {
+      begin(index);
+      $('count').value = index ? '16' : '24';
+    }
     $('video').srcObject = stream;
     try {
       await $('video').play();
@@ -386,17 +515,18 @@ async function photograph(index) {
     hint();
     $('capture').showModal();
     stopWatching = watchForStillness($('video'), () => shoot(true));
-    wakeLock = await navigator.wakeLock?.request('screen').catch(() => null);
-    if (!$('capture').open) wakeLock?.release();
+    round.planned = Number($('count').value);
+    stayAwake();
   } catch (error) {
     stopCamera();
     fail(new Error(`Die Kamera ließ sich nicht öffnen (${error.message}). Nutze stattdessen „Fotos wählen“.`));
   } finally {
-    $('camera').disabled = $('second2').disabled = false;
+    $('camera').disabled = $('second2').disabled = $('resume2').disabled = false;
   }
 }
 $('camera').onclick = () => photograph(0);
 $('second2').onclick = () => photograph(1);
+$('resume2').onclick = () => photograph(0, true);
 
 function stopCamera() {
   window.removeEventListener('deviceorientation', onTilt);
@@ -404,17 +534,22 @@ function stopCamera() {
   stopWatching = null;
   stream?.getTracks().forEach((t) => t.stop());
   stream = null;
-  wakeLock?.release();
-  wakeLock = null;
+  maySleep();
 }
 
 $('shoot').onclick = () => shoot(false);
 $('undo').onclick = () => {
   if (round.photos.length) round.photos.pop();
   else round.background = null;
+  save();
   hint();
 };
-$('count').onchange = $('auto').onchange = () => hint();
+$('auto').onchange = () => hint();
+$('count').onchange = () => {
+  round.planned = Number($('count').value);
+  save();
+  hint();
+};
 $('done').onclick = () => $('capture').close();
 $('capture').onclose = () => {
   stopCamera();
@@ -478,11 +613,22 @@ function describe({ error, dropped, second }, clipped) {
   return notes.join(' ');
 }
 
-$('build').onclick = async () => {
-  $('build').disabled = $('clear').disabled = true;
+$('build').onclick = () => build(1);
+
+async function build(count) {
+  if (attempt) return;
+  attempt = count;
+  const locked = ['build', 'clear', 'camera', 'files', 'second2', 'files2', 'resume2', 'demo'];
+  for (const id of locked) $(id).disabled = true;
+  $('staying').textContent = count > 1
+    ? 'Die App war unterbrochen. Deine Fotos sind noch da, die Berechnung wird wiederholt. Bitte lass die App jetzt offen.'
+    : 'Bitte lass die App offen. Falls du sie doch verlässt: Deine Fotos bleiben gespeichert.';
+  $('staying').hidden = false;
+  stayAwake();
   $('progress').hidden = false;
   $('progress').value = 0;
   try {
+    await save();
     const input = [];
     let clipped = 0;
     let number = 0;
@@ -509,6 +655,8 @@ $('build').onclick = async () => {
         fovLong: Number($('zoom').value),
       });
     }
+    await saving;
+    await releaseRecogniser();
     const model = await compute(input, {
       direction: Number($('direction').value),
       flatBottom: $('flatBottom').checked,
@@ -530,10 +678,13 @@ $('build').onclick = async () => {
   } catch (error) {
     fail(error);
   } finally {
-    $('build').disabled = $('clear').disabled = false;
-    $('progress').hidden = true;
+    attempt = 0;
+    save();
+    maySleep();
+    for (const id of locked) $(id).disabled = false;
+    $('progress').hidden = $('staying').hidden = true;
   }
-};
+}
 
 // ---------- Models ----------
 
@@ -596,7 +747,7 @@ async function listAll() {
     }),
   );
 }
-listAll();
+listAll().then(restore);
 
 $('open').onchange = async ({ target }) => {
   const [file] = target.files;

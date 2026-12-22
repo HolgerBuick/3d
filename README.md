@@ -30,6 +30,9 @@ Finger drehen kann. Alles wird auf dem Handy berechnet, Fotos werden nie hochgel
 Eine kleine KI auf dem Handy erkennt den Gegenstand. Sie wird beim ersten Mal geladen
 (16 MB) und funktioniert danach auch ohne Internet. Kameraneigung, Drehrichtung und ungleiche Drehschritte findet die App selbst heraus.
 
+Fotos und Einstellungen werden laufend auf dem Handy gesichert. Wird die App beim Wechsel
+zu einer anderen App beendet, macht sie beim nächsten Öffnen dort weiter.
+
 ## Grenzen
 
 - Die Form entsteht aus Umrissen. Vertiefungen werden ausgefüllt. Bei „Innen hohl“
@@ -56,14 +59,14 @@ Plain JavaScript without a build step. Serve the folder with any web server, e.g
 | `js/align.js` | Fits the second round of photos to the first |
 | `js/carve.js` | Carves the shape and builds the mesh |
 | `js/texture.js` | Covers the mesh with the photos |
-| `js/viewer.js`, `js/glb.js`, `js/store.js` | 3D view, `.glb` export, saved models |
+| `js/viewer.js`, `js/glb.js`, `js/store.js` | 3D view, `.glb` export, saved models and work in progress |
 | `js/install.js`, `sw.js`, `manifest.webmanifest` | Installing, sharing, offline use |
 | `js/demo.js` | Draws the example photos |
 
 When adding a file, also list it in `sw.js` and raise the cache number there.
 
 Test (needs Playwright with Chromium): `node test/e2e.mjs`.
-Bad input (Node only): `node test/robust.mjs`
+Being closed midway: `node test/resume.mjs`. Bad input (Node only): `node test/robust.mjs`
 
 [three.js](https://threejs.org) is included in `vendor/` under the MIT licence,
 [MediaPipe](https://github.com/google-ai-edge/mediapipe) Tasks Vision 0.10.14 with its

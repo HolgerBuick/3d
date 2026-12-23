@@ -1,7 +1,7 @@
 // Nonsense outlines must lead to a model or a readable message, never to an
 // internal error. Usage: node test/robust.mjs
 import assert from 'node:assert/strict';
-import { reconstruct } from '../js/carve.js';
+import { reconstruct } from '../js/reconstruct.js';
 
 let seed = 7;
 const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;

@@ -5,16 +5,19 @@ import { sample, signedDistance } from '../calibrate.js';
 import { apply } from '../geometry.js';
 import { detect, digest } from './features.js';
 import { candidates } from './match.js';
+import { repair } from './repair.js';
 import { cross, dot, flip, invertSymmetric, minus, product, times, unit } from './linear.js';
 
 const SIDE = 900; // longest side of the picture searched for spots
 const MOST = 1000; // spots per photo
 const LIMIT = 2; // pixels a match may be off
 const RAD = Math.PI / 180;
+export const FITS = 0.85; // see coverage()
 const ZOOMS = [62, 38, 20]; // picture angles to try, degrees
 
 
-function greyOf({ rgba, width, height }) {
+// Brightness of the part x0…, y0… of a picture, no larger than SIDE.
+function greyOf({ rgba, width: row }, x0, y0, width, height) {
   const factor = Math.min(1, SIDE / Math.max(width, height));
   const w = Math.round(width * factor);
   const h = Math.round(height * factor);
@@ -23,28 +26,37 @@ function greyOf({ rgba, width, height }) {
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       // Mean of the covered area; one pixel if the size stays.
-      const [x0, y0] = [Math.floor(x * cell), Math.floor(y * cell)];
-      const [x1, y1] = [Math.max(x0 + 1, Math.min(width, Math.floor((x + 1) * cell))), Math.max(y0 + 1, Math.min(height, Math.floor((y + 1) * cell)))];
+      const [left, top] = [x0 + Math.floor(x * cell), y0 + Math.floor(y * cell)];
+      const right = Math.max(left + 1, x0 + Math.min(width, Math.floor((x + 1) * cell)));
+      const bottom = Math.max(top + 1, y0 + Math.min(height, Math.floor((y + 1) * cell)));
       let sum = 0;
-      for (let yy = y0; yy < y1; yy++) for (let xx = x0; xx < x1; xx++) sum += 0.3 * rgba[(yy * width + xx) * 4] + 0.55 * rgba[(yy * width + xx) * 4 + 1] + 0.15 * rgba[(yy * width + xx) * 4 + 2];
-      data[y * w + x] = sum / ((y1 - y0) * (x1 - x0)) / 255;
+      for (let yy = top; yy < bottom; yy++) {
+        for (let xx = left; xx < right; xx++) {
+          const i = (yy * row + xx) * 4;
+          sum += 0.3 * rgba[i] + 0.55 * rgba[i + 1] + 0.15 * rgba[i + 2];
+        }
+      }
+      data[y * w + x] = sum / ((bottom - top) * (right - left)) / 255;
     }
   }
   return { data, w, h, factor };
 }
 
 // Spots of one photo, in outline pixels; on the object, or (whole: true) anywhere.
-export function findSpots({ width, height, clear, tex, grey, whole }) {
+export function findSpots({ width, height, box, clear, tex, rgba, whole }) {
   let found;
   if (whole) {
-    found = detect({ data: Float32Array.from(grey, (v) => v / 255), w: width, h: height }, () => true, MOST);
+    found = detect(greyOf({ rgba, width }, 0, 0, width, height), () => true, MOST);
   } else {
-    const picture = greyOf(tex);
+    const x0 = Math.max(0, Math.floor((box.x0 - 4 - tex.x) * tex.scale));
+    const y0 = Math.max(0, Math.floor((box.y0 - 4 - tex.y) * tex.scale));
+    const picture = greyOf(tex, x0, y0, Math.min(tex.width - x0, Math.ceil((box.x1 - box.x0 + 9) * tex.scale)), Math.min(tex.height - y0, Math.ceil((box.y1 - box.y0 + 9) * tex.scale)));
     const factor = picture.factor * tex.scale;
-    const on = (x, y, size) => sample(clear, width, height, tex.x + x / factor, tex.y + y / factor) > 1 + size / factor;
+    const [left, top] = [tex.x + x0 / tex.scale, tex.y + y0 / tex.scale];
+    const on = (x, y, size) => sample(clear, width, height, left + x / factor, top + y / factor) > 1 + size / factor;
     found = detect(picture, on, MOST);
-    found.x = found.x.map((v) => tex.x + v / factor);
-    found.y = found.y.map((v) => tex.y + v / factor);
+    found.x = found.x.map((v) => left + v / factor);
+    found.y = found.y.map((v) => top + v / factor);
     found.size = found.size.map((v) => v / factor);
   }
   return { ...found, bits: digest(found.codes) };
@@ -60,7 +72,8 @@ export async function arrange(rounds, options, progress, crew) {
       const clear = signedDistance(known, width, height);
       return {
         ...p,
-        number: first + i,
+        mask: known,
+        number: p.number ?? first + i,
         box: boundingBox(known, width, height),
         clear,
         sdf: hand ? signedDistance(outside, width, height) : clear,
@@ -77,11 +90,13 @@ export async function arrange(rounds, options, progress, crew) {
   // First with spots on the object. If it is plain, whatever stands around it helps,
   // provided that was photographed from different sides too.
   let best = null;
-  for (const whole of useful.every((p) => p.grey) ? [false, true] : [false]) {
+  let most = 0;
+  const around = rounds.every((r) => !r.fixed) && useful.every((p) => p.rgba);
+  for (const whole of around ? [false, true] : [false]) {
     const label = whole ? 'Die Umgebung wird verglichen' : 'Markante Stellen werden gesucht';
     const from = whole ? 0.6 : 0;
     progress(label, from);
-    const jobs = crew.split(useful.map((p, i) => ({ i, width: p.width, height: p.height, whole, ...(whole ? { grey: p.grey } : { clear: p.clear, tex: p.tex }) })));
+    const jobs = crew.split(useful.map((p, i) => ({ i, width: p.width, height: p.height, whole, ...(whole ? { rgba: p.rgba } : { box: p.box, clear: p.clear, tex: p.tex }) })));
     const spots = [];
     for (const [k, list] of (await crew.run('spots', jobs)).entries()) list.forEach((s, j) => (spots[jobs[k][j].i] = s));
     const seen = useful.map((p, i) => ({ ...spots[i], focal: p.focal, cx: p.width / 2, cy: p.height / 2, group: p.group, loose: p.loose }));
@@ -94,12 +109,19 @@ export async function arrange(rounds, options, progress, crew) {
     // Photo files often tell the focal length. If not: try several.
     const own = seen.map(({ x, y, focal, cx, cy, group, loose }) => ({ x, y, focal, cx, cy, group, loose }));
     const zooms = useful.every((p) => p.known) ? [1] : [1, ...ZOOMS.map((fov) => Math.max(own[0].cx, own[0].cy) / Math.tan((fov * RAD) / 2) / own[0].focal).filter((z) => Math.abs(Math.log(z)) > 0.2)];
-    const tries = await crew.run('map', zooms.map((zoom) => ({ photos: own, matches, limit: LIMIT, zoom })));
-    const found = tries.filter(Boolean).sort((p, q) => q.agreement - p.agreement)[0];
-    if (found && found.placed >= 6 && found.placed > (best?.placed ?? 0) * 1.3) best = { ...found, whole };
-    if (best && best.placed >= useful.length * 0.7) break;
+    const attempt = async (list, quick) => {
+      const tries = await crew.run('map', list.map((zoom) => ({ photos: own, matches, limit: LIMIT, zoom, quick })));
+      return tries.filter(Boolean).sort((p, q) => q.agreement - p.agreement);
+    };
+    const promising = zooms.length > 2 ? (await attempt(zooms, true)).slice(0, 2).map((t) => t.zoom) : zooms;
+    for (const found of await attempt(promising, false)) {
+      const result = found.placed >= 6 ? scene(useful, photos.length, { ...found, whole }) : null;
+      const value = result ? result.views.length * result.fit ** 2 : 0;
+      if (value > most) [best, most] = [result, value];
+      if (best && best.fit > FITS && best.views.length >= useful.length * 0.7) return best;
+    }
   }
-  return best && scene(useful, photos.length, best);
+  return best;
 }
 
 // Brings everything into handy coordinates (object at the origin, Y up, typical
@@ -132,7 +154,7 @@ function scene(photos, total, { poses, points, error, whole }) {
   // Upright as in most photos; if they show it every way up, as in the first one.
   const mean = [0, 1, 2].map((k) => views.reduce((s, v) => s - v.R[3 + k], 0) / views.length);
   const upright = Math.hypot(...mean) > 0.55;
-  const up = unit(upright ? standing(views, unit(mean)) : views[0].R.slice(3, 6).map((v) => -v));
+  const up = unit(upright ? uprightOf(views, unit(mean)) : views[0].R.slice(3, 6).map((v) => -v));
   const towards = views[0].R.slice(6, 9).map((v) => -v);
   const right = unit(cross(up, towards));
   const Q = [...right, ...up, ...cross(right, up)];
@@ -151,6 +173,18 @@ function scene(photos, total, { poses, points, error, whole }) {
 
   const radius = median(views.map((v) => (Math.hypot(v.box.x1 - v.box.x0, v.box.y1 - v.box.y0) / 2 / v.focal) * v.t[2])) * 1.6;
   const ball = { min: [-radius, -radius, -radius], max: [radius, radius, radius] };
+  // Not if the surroundings stay with the object, like a cloth it stands on: they
+  // look alike from all sides too, and colour alone cannot tell them apart.
+  const repaired = whole ? 0 : repair(views, ball) + repair(views, ball); // the second time with better neighbours
+  if (repaired) {
+    for (const v of views) {
+      v.clear = signedDistance(v.mask, v.width, v.height);
+      v.sdf = v.hand ? signedDistance(v.mask.map((m, i) => m | v.hand[i]), v.width, v.height) : v.clear;
+      v.box = boundingBox(v.mask, v.width, v.height);
+      v.open = v.box.clipped;
+    }
+  }
+
   // Points on the object itself, as most photos that show them have it.
   const byNumber = new Map(views.map((v) => [v.number, v]));
   const q = [0, 0, 0];
@@ -168,20 +202,27 @@ function scene(photos, total, { poses, points, error, whole }) {
   const rough = carve(views.filter((v) => v.carves), ball, 64, () => {});
   const space = extent(rough);
   if (!space) return null;
+  const fit = coverage(views, rough);
 
   const placed = new Set(views.map((v) => v.number));
   const eyes = views.map((v) => v.eye);
-  const below = eyes.some((e) => e[1] < space.min[1]);
+  // Flat ends are only sought on things that stand: no camera tilted sideways, none
+  // looking from below.
+  const tilts = views.map((v) => Math.abs(v.R[1]));
+  const standing = median(tilts) < 0.12 && eyes.every((e) => e[1] > space.min[1]);
   return {
     views,
     space,
+    fit,
     upright,
-    cameras: below ? [] : eyes.map(([x, y, z]) => ({ height: y, distance: Math.hypot(x, z) })),
+    cameras: !standing ? [] : eyes.map(([x, y, z]) => ({ height: y, distance: Math.hypot(x, z) })),
     neighbours: neighboursOf(eyes),
     report: {
       way: 'free',
       whole,
       error,
+      fit,
+      repaired,
       placed: views.length,
       total,
       dropped: photos.filter((p) => !placed.has(p.number)).map((p) => p.number),
@@ -197,7 +238,7 @@ function scene(photos, total, { poses, points, error, whole }) {
 
 // On a table all cameras look from about the same height: then the direction square
 // to their circle is exactly up. Otherwise the photos' own up has to do.
-function standing(views, up) {
+function uprightOf(views, up) {
   const eyes = views.map((v) => times(flip(v.R), v.t).map((x) => -x));
   const centre = [0, 1, 2].map((k) => eyes.reduce((s, e) => s + e[k], 0) / eyes.length);
   const d = eyes.map((e) => minus(e, centre));
@@ -245,6 +286,40 @@ function judgeOutlines(views, points, space) {
   const usual = [...share].sort((a, b) => a - b)[share.length >> 1];
   const good = share.map((s) => s <= Math.max(least, 2 * usual));
   if (good.filter(Boolean).length >= Math.max(5, views.length * 0.4)) views.forEach((v, i) => (v.carves = good[i]));
+}
+
+// The independent test of the whole result: seen from every photo, the carved shape
+// must fill the object's outline and not stand out beyond it. Repeating patterns can lead to camera positions
+// that match all spots and are wrong all the same; then hardly anything of the
+// shape is left. Returns the mean overlap (1 = perfect).
+function coverage(views, { field, size, origin, step }) {
+  const [nx, ny] = size;
+  const solid = [];
+  for (let i = 0; i < field.length; i++) if (field[i] > 0.4) solid.push([i % nx, ((i / nx) | 0) % ny, (i / nx / ny) | 0].map((v, k) => origin[k] + v * step));
+  const q = [0, 0, 0];
+  let sum = 0;
+  for (const v of views) {
+    const cell = Math.max(2, 1.5 * step * v.zoom); // a little larger than a voxel appears
+    const w = Math.ceil(v.width / cell) + 1;
+    const filled = new Uint8Array(w * (Math.ceil(v.height / cell) + 1));
+    for (const X of solid) {
+      apply(v.P, X[0], X[1], X[2], q);
+      if (q[0] >= 0 && q[1] >= 0 && q[0] < v.width && q[1] < v.height) filled[Math.floor(q[1] / cell) * w + Math.floor(q[0] / cell)] = 1;
+    }
+    let all = 0;
+    let good = 0;
+    for (let y = 1; y < v.height; y += 3) {
+      for (let x = 1; x < v.width; x += 3) {
+        const shape = filled[Math.floor(y / cell) * w + Math.floor(x / cell)];
+        if (v.clear[y * v.width + x] > 0) {
+          all++;
+          good += shape;
+        } else if (shape && v.sdf[y * v.width + x] < -1.5 * cell) all++;
+      }
+    }
+    sum += good / Math.max(1, all);
+  }
+  return sum / views.length;
 }
 
 // Smallest box around the solid part of a grid, with a margin.

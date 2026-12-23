@@ -31,27 +31,38 @@
 
     <section>
       <h2>Neues Modell</h2>
-      <button id="camera" class="primary wide">Mit der Kamera aufnehmen</button>
+      <button id="cameraFree" class="primary wide">Frei aufnehmen</button>
+      <p class="quiet">In der Hand drehen oder darum herumgehen. Die Bilder macht die App von selbst.</p>
+      <button id="camera" class="wide">Auf einem Teller aufnehmen</button>
+      <p class="quiet">Für einfarbige Dinge ohne Muster. Das Handy steht fest.</p>
       <div class="buttons">
-        <label class="button">Fotos wählen<input id="files" type="file" accept="image/*" multiple hidden></label>
+        <label class="button">Fotos oder Video wählen<input id="files" type="file" accept="image/*,video/*" multiple hidden></label>
         <button id="demo">Beispiel ansehen</button>
       </div>
       <details>
         <summary>So gelingt es</summary>
+        <p><b>Frei aufnehmen</b> (für alles mit Muster, Schrift oder vielen Einzelheiten)</p>
         <ol>
-          <li>Das Handy bleibt stehen, der <b>Gegenstand dreht sich</b>. Laufe nicht mit dem Handy um ihn herum.</li>
+          <li>Halte den Gegenstand groß in den Kreis oder stelle ihn hin. Viel Licht!</li>
+          <li>Tippe auf „Start“ und drehe ihn <b>langsam</b> in der Hand, oder gehe langsam um ihn herum. Es piept bei jedem Bild.</li>
+          <li>Zeige alle Seiten, auch oben und unten. Zum Umgreifen auf „Pause“ tippen.</li>
+          <li>Halte ihn am Rand und wechsle den Griff, damit die Finger nicht immer dasselbe verdecken.</li>
+        </ol>
+        <p>Reihenfolge und Richtung sind egal, und falsche Bilder sortiert die App aus. Du kannst auch ein Video oder Fotos aus deiner Galerie nehmen.</p>
+        <p><b>Auf einem Teller</b> (auch für einfarbige Dinge)</p>
+        <ol>
           <li>Lehne das Handy so an, dass es <b>nicht wackelt</b>, etwas höher als der Gegenstand.</li>
           <li>Stelle den Gegenstand auf einen Teller in die Bildmitte und mache das erste Foto.</li>
           <li>Drehe den Teller ein Stück weiter und nimm die Hand weg: Es piept, das nächste Foto ist gemacht.</li>
-          <li>Immer in dieselbe Richtung, bis er einmal ganz herum ist. Die Schritte müssen nur ungefähr gleich sein, und der Teller darf dabei ein wenig verrutschen.</li>
+          <li>Immer in dieselbe Richtung, bis er einmal ganz herum ist.</li>
         </ol>
-        <p>Gut geeignet: matte, bunte Dinge. Schlecht: Glas, Spiegelndes, sehr Dünnes. Vertiefungen misst die App selbst, wenn sie auf mehreren Fotos gut zu sehen und gemustert sind. Bei glatten, einfarbigen Tassen und Schalen wähle „Innen hohl“; die Wandstärke ist dann geschätzt.</p>
+        <p>Schlecht geeignet: Glas, Spiegelndes, sehr Dünnes. Vertiefungen misst die App selbst, wenn sie gemustert und gut zu sehen sind. Bei glatten, einfarbigen Tassen und Schalen wähle „Innen hohl“; die Wandstärke ist dann geschätzt.</p>
       </details>
       <p id="status" role="status"></p>
       <p id="staying" class="quiet" role="status" hidden></p>
       <p id="unsafe" class="quiet" role="status" hidden>Die Fotos konnten nicht auf dem Handy gesichert werden (Speicher voll oder privates Fenster?). Bitte lass die App offen, bis das Modell fertig ist.</p>
       <div id="resume" hidden>
-        <p class="quiet">Die Aufnahme ist noch nicht ganz herum. Steht das Handy noch genau gleich?</p>
+        <p id="resumeNote" class="quiet"></p>
         <button id="resume2">Weiter aufnehmen</button>
       </div>
       <div id="thumbs"></div>
@@ -66,10 +77,10 @@
       </label>
       <label class="check"><input id="flatTop" type="checkbox"> Oben flach (Dose, Schachtel)</label>
       <div id="second">
-        <p><b>Tipp:</b> Eine zweite Runde schräg von oben zeigt auch die Oberseite und macht die Form genauer.</p>
+        <p id="secondNote"></p>
         <div class="buttons">
           <button id="second2">Runde von oben aufnehmen</button>
-          <label class="button">Fotos wählen<input id="files2" type="file" accept="image/*" multiple hidden></label>
+          <label class="button">Fotos oder Video wählen<input id="files2" type="file" accept="image/*,video/*" multiple hidden></label>
         </div>
       </div>
       <details>
@@ -112,7 +123,7 @@
       <p id="hint" role="status"></p>
       <div class="field two">
         <label class="check"><input id="auto" type="checkbox" checked> Automatisch auslösen</label>
-        <label>Fotos <select id="count"><option>16</option><option selected>24</option><option>36</option></select></label>
+        <label>Fotos <select id="count"><option>16</option><option selected>24</option><option>36</option><option>50</option></select></label>
       </div>
       <button id="shoot" class="primary wide">Foto machen</button>
       <div class="buttons">

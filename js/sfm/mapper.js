@@ -272,7 +272,8 @@ class Mapper {
     return true;
   }
 
-  grow(tell, again = true) {
+  // quick: stop after some photos, enough to compare different assumptions.
+  grow(tell, quick, again = true) {
     const tried = new Map();
     let settledAt = 2;
     for (;;) {
@@ -298,6 +299,10 @@ class Mapper {
         settledAt = this.placed.length;
       }
       tell(count / this.photos.length);
+      if (quick && this.placed.length >= 12) {
+        this.settle(25);
+        return;
+      }
       if (tried.size > 4 * this.photos.length) break;
     }
     for (let k = 0; k < 3; k++) {
@@ -305,7 +310,7 @@ class Mapper {
       this.extend();
     }
     this.settle(30);
-    if (this.review() && again) this.grow(tell, false);
+    if (this.review() && again) this.grow(tell, false, false);
   }
 
   result() {
@@ -328,7 +333,7 @@ class Mapper {
   }
 }
 
-function attempt(photos, matches, limit, tell) {
+function attempt(photos, matches, limit, quick, tell) {
   const all = tracks(photos, matches);
   const starts = matches
     .filter((m) => m.pairs.length >= 16 && m.parallax > 3)
@@ -354,7 +359,8 @@ function attempt(photos, matches, limit, tell) {
   let best = null;
   for (const { mapper, value } of begun) {
     if (value < 20) continue;
-    mapper.grow(tell);
+    mapper.grow(tell, quick);
+    if (quick) return mapper.result();
     const result = mapper.result();
     if (!best || result.placed > best.placed || (result.placed === best.placed && result.error < best.error)) best = result;
     if (best.placed >= photos.length * 0.85) break;
@@ -363,13 +369,14 @@ function attempt(photos, matches, limit, tell) {
 }
 
 // photos: [{ x, y, cx, cy, focal, group, loose }] (pixels); matches from match.js.
-// zoom: factor for the assumed focal lengths. Returns { poses: [{ R, t, focal } or null], points: [{ X, seen }], placed, error,
+// zoom: factor for the assumed focal lengths; quick: only a first impression. Returns { poses: [{ R, t, focal } or null], points: [{ X, seen }], placed, error,
 // agreement } or null.
-export function map({ photos, matches, limit, zoom = 1 }, tell = () => {}) {
+export function map({ photos, matches, limit, zoom = 1, quick = false }, tell = () => {}) {
   let best = null;
   let assumed = photos.map((p) => ({ ...p, focal: p.focal * zoom }));
   for (let round = 0; round < 2; round++) {
-    const found = attempt(assumed, matches, limit, tell);
+    const found = attempt(assumed, matches, limit, quick, tell);
+    if (quick) return found && { ...found, zoom };
     if (found && (!best || found.agreement > best.agreement)) best = found;
     // If the focal length turned out quite different, the start was shaky.
     const k = found?.poses.findIndex(Boolean) ?? -1;

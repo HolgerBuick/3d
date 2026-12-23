@@ -39,7 +39,7 @@ function bounds(cam, box, axisU) {
 // Everything one full turn of photos tells by itself.
 export function readRound({ photos: input, first, ...hint }, common, progress = () => {}) {
   const options = { ...common, ...hint };
-  let views = input.map((v, i) => ({ ...v, number: first + i, box: boundingBox(v.mask, v.width, v.height) }));
+  let views = input.map((v, i) => ({ ...v, number: v.number ?? first + i, box: boundingBox(v.mask, v.width, v.height) }));
   if (views.some((v) => !v.box)) {
     throw new Error(`Auf Foto ${views.find((v) => !v.box).number} wurde kein Gegenstand gefunden.`);
   }

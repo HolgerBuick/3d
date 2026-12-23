@@ -4,7 +4,7 @@
 import * as THREE from 'three';
 import { makeCamera } from './geometry.js';
 
-function pattern() {
+export function pattern(busy) {
   const canvas = document.createElement('canvas');
   canvas.width = 2048;
   canvas.height = 512;
@@ -27,6 +27,22 @@ function pattern() {
     c.fillStyle = ['#fff3d6', '#f1c40f', '#fff3d6', '#f7b2c4'][i];
     c.fillText(word, 256 + i * 512, 265, 420);
   });
+  if (busy) {
+    // Something different everywhere, like most real things (for tests).
+    let seed = 5;
+    const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+    for (let i = 0; i < 260; i++) {
+      c.save();
+      c.translate(random() * 2048, random() * 512);
+      c.rotate(random() * 6.3);
+      c.fillStyle = `hsl(${random() * 360} ${40 + random() * 50}% ${20 + random() * 65}%)`;
+      if (i % 3) {
+        c.font = `bold ${30 + random() * 70}px sans-serif`;
+        c.fillText(String.fromCharCode(65 + random() * 26, 97 + random() * 26, 97 + random() * 26), 0, 0, 200);
+      } else c.fillRect(0, 0, 20 + random() * 90, 10 + random() * 50);
+      c.restore();
+    }
+  }
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.anisotropy = 8;
@@ -34,11 +50,11 @@ function pattern() {
 }
 
 // Outer wall (with pattern), rim, inside and floor of an open mug.
-function mug() {
+export function mug(busy = false, plain = false) {
   const group = new THREE.Group();
   const paint = (options) => new THREE.MeshLambertMaterial(options);
   const ring = (points, material) => group.add(new THREE.Mesh(new THREE.LatheGeometry(points.map(([r, y]) => new THREE.Vector2(r, y)), 128), material));
-  group.add(new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.085, 0.22, 128, 1, true), paint({ map: pattern() })));
+  group.add(new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.085, 0.22, 128, 1, true), paint(plain ? { color: 0xc0392b } : { map: pattern(busy) })));
   ring([[0, -0.11], [0.085, -0.11]], paint({ color: 0xc0392b, side: THREE.DoubleSide }));
   ring([[0.1, 0.11], [0.092, 0.11]], paint({ color: 0xfff3d6, side: THREE.DoubleSide }));
   ring([[0.092, 0.11], [0.078, -0.095], [0, -0.095]], paint({ color: 0xf4c95d, side: THREE.DoubleSide }));

@@ -10,11 +10,11 @@ const waiting = new Map();
 function ask(message) {
   if (!worker) {
     worker = new Worker(new URL('./recognise-worker.js', import.meta.url));
-    worker.onmessage = ({ data: { id, sure, error } }) => {
+    worker.onmessage = ({ data: { id, found, error } }) => {
       const { resolve, reject } = waiting.get(id);
       waiting.delete(id);
       if (error) reject(new Error(error));
-      else resolve(sure);
+      else resolve(found);
     };
     worker.onerror = (event) => {
       event.preventDefault?.();
@@ -31,19 +31,21 @@ function ask(message) {
   });
 }
 
-// See look.js for the result.
-export async function recognise({ rgba, width, height }, point) {
+// Returns { sure, hand }, see look.js; hand is null unless `hands` is true and one is
+// holding the object.
+export async function recognise({ rgba, width, height }, point, hands) {
+  const photo = { rgba, width, height };
   if (!unable) {
     try {
-      return await ask({ photo: { rgba, width, height }, point });
+      return await ask({ photo, point, hands });
     } catch (error) {
       console.warn(error);
-      const sure = await here.recognise({ rgba, width, height }, point);
+      const found = await here.look(photo, point, hands);
       unable = true; // it works here, so the worker was the problem
-      return sure;
+      return found;
     }
   }
-  return here.recognise({ rgba, width, height }, point);
+  return here.look(photo, point, hands);
 }
 
 // Loads everything ahead of the first photo.

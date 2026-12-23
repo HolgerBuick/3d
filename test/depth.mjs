@@ -3,7 +3,7 @@
 // taken away. Usage: node test/depth.mjs
 import assert from 'node:assert/strict';
 import { makeCamera, eyePosition, ray } from '../js/geometry.js';
-import { reconstruct } from '../js/carve.js';
+import { reconstruct } from '../js/reconstruct.js';
 
 const [width, height, n] = [220, 170, 24];
 const radius = 0.2;

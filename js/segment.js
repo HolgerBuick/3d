@@ -277,3 +277,19 @@ export function complete(photos, masks) {
     return added;
   });
 }
+
+// What touches the object and stands out from a plain background just like it, but
+// was not recognised as part of it: perhaps a handle. null if that is hard to say.
+export function besides(rgba, mask, hand, width, height) {
+  const all = segment(rgba, null, width, height);
+  const rest = all.map((v, i) => (v && !mask[i] && !hand?.[i] ? 1 : 0));
+  const area = mask.reduce((a, b) => a + b, 0);
+  const out = new Uint8Array(mask.length);
+  let count = 0;
+  for (const { pixels } of regions(rest, width, 1)) {
+    if (pixels.length < area * 0.003 || !pixels.some((p) => mask[p + 1] || mask[p - 1] || mask[p + width] || mask[p - width])) continue;
+    for (const p of pixels) out[p] = 1;
+    count += pixels.length;
+  }
+  return count && count < area * 0.4 ? out : null;
+}

@@ -1,13 +1,19 @@
 // Recognises the object with a small neural network that runs on the phone
-// (MediaPipe "Magic Touch", about 16 MB, loaded on first use).
+// (MediaPipe "Magic Touch", about 16 MB, loaded on first use), and hands holding it
+// with a second one ("Hand Landmarker", 8 MB).
+import { handMask } from './hands.js';
+
 let engine = null;
+let handEngine = null;
+
+const at = (file) => new URL(`../vendor/vision/${file}`, import.meta.url).href;
+const code = () => ({ wasmLoaderPath: at('vision_wasm_internal.js'), wasmBinaryPath: at('vision_wasm_internal.wasm') });
 
 export function loadRecogniser() {
   engine ??= (async () => {
-    const at = (file) => new URL(`../vendor/vision/${file}`, import.meta.url).href;
     const { InteractiveSegmenter } = await import('../vendor/vision/vision_bundle.js');
     return InteractiveSegmenter.createFromOptions(
-      { wasmLoaderPath: at('vision_wasm_internal.js'), wasmBinaryPath: at('vision_wasm_internal.wasm') },
+      code(),
       { baseOptions: { modelAssetPath: at('magic_touch.tflite'), delegate: 'CPU' }, outputConfidenceMasks: true, outputCategoryMask: false },
     );
   })();
@@ -15,11 +21,30 @@ export function loadRecogniser() {
   return engine;
 }
 
+function loadHands() {
+  handEngine ??= (async () => {
+    const { HandLandmarker } = await import('../vendor/vision/vision_bundle.js');
+    return HandLandmarker.createFromOptions(code(), {
+      baseOptions: { modelAssetPath: at('hand_landmarker.task'), delegate: 'CPU' },
+      numHands: 2, minHandDetectionConfidence: 0.3, minHandPresenceConfidence: 0.3,
+    });
+  })();
+  handEngine.catch(() => (handEngine = null));
+  return handEngine;
+}
+
+// 1 = hand, or null if there is none.
+export async function findHands({ rgba, width, height }) {
+  const image = new ImageData(new Uint8ClampedArray(rgba), width, height);
+  const { landmarks } = (await loadHands()).detect(image);
+  return handMask(landmarks, { rgba, width, height });
+}
+
 // Gives its memory (well over 100 MB) back; it is loaded again when needed.
 export async function releaseRecogniser() {
-  const old = engine;
-  engine = null;
-  await old?.then((segmenter) => segmenter.close()).catch(() => {});
+  const old = [engine, handEngine];
+  engine = handEngine = null;
+  for (const e of old) await e?.then((it) => it.close()).catch(() => {});
 }
 
 // How surely each pixel belongs to the thing at `point` (0..1 of width and
@@ -27,7 +52,7 @@ export async function releaseRecogniser() {
 export async function recognise({ rgba, width, height }, point) {
   const segmenter = await loadRecogniser();
   const image = new ImageData(new Uint8ClampedArray(rgba), width, height);
-  const look = ([x, y]) => {
+  const glance = ([x, y]) => {
     const result = segmenter.segment(image, { keypoint: { x, y } });
     try {
       return Uint8Array.from(result.confidenceMasks[0].getAsFloat32Array(), (v) => Math.max(0, Math.min(255, Math.round(v * 255))));
@@ -35,7 +60,7 @@ export async function recognise({ rgba, width, height }, point) {
       result.close?.();
     }
   };
-  const first = look(point);
+  const first = glance(point);
   // Large areas of doubt: look again from other places, one of them in the
   // doubtful area itself. What two looks agree on counts.
   let certain = 0;
@@ -45,7 +70,7 @@ export async function recognise({ rgba, width, height }, point) {
     else if (v > 25) doubtful++;
   }
   if (!certain || doubtful < 12 * Math.sqrt(certain) * 0.6) return first;
-  const looks = [first, ...places(first, width, height).map(look)];
+  const looks = [first, ...places(first, width, height).map(glance)];
   if (looks.length < 3) return first;
   return first.map((_, i) => {
     let best = 0;
@@ -96,4 +121,18 @@ function places(sure, width, height) {
     return [[(spot[0] + 0.5) / width, (spot[1] + 0.5) / height]];
   });
   return doubt ? [doubt, ...inside] : inside;
+}
+
+// Object and, if wanted, the hand holding it.
+export async function look(photo, point, hands) {
+  const sure = await recognise(photo, point);
+  let hand = null;
+  if (hands) {
+    try {
+      hand = await findHands(photo);
+    } catch (error) {
+      console.warn(error); // offline before the hand network was ever loaded, say
+    }
+  }
+  return { sure, hand };
 }

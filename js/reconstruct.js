@@ -7,7 +7,7 @@
 import { carve, flatten, hollow } from './carve.js';
 import { deepen, measure } from './depth.js';
 import { makeCrew } from './crew.js';
-import { arrange, findSpots } from './sfm/arrange.js';
+import { FITS, arrange, findSpots } from './sfm/arrange.js';
 import { compare } from './sfm/match.js';
 import { map } from './sfm/mapper.js';
 import { toMesh } from './mesh.js';
@@ -23,14 +23,15 @@ export const work = {
   round: ({ round, options }) => readRound(round, options),
 };
 
-// rounds: [{ photos, first, free, elevation, elevationSure, fovLong }]; `first` is the
+// rounds: [{ photos, first, free, fixed, elevation, elevationSure, fovLong }]; `first` is the
 //   number of its first photo for messages; `free`: certainly not a full turn on a
-//   plate. photos: each with
+//   plate; `fixed`: certainly one. photos: each with
 //   width, height, mask  outline (1 = object)
 //   hand   optional, 1 = covered by a hand
 //   tex    { x, y, scale, width, height, rgba }  sharper cut-out for the surface;
 //          x, y is its corner in mask pixels, scale its pixels per mask pixel
-//   grey   optional, brightness of the whole photo at mask size
+//   rgba   optional, the whole photo at mask size
+//   maybe  optional, 1 = perhaps a part of the object the outline lacks
 //   focal  optional, focal length in mask pixels, as noted in the photo file
 // Returns the textured mesh plus a report about the photos.
 export async function reconstruct(rounds, options, progress = () => {}, crew = makeCrew(work)) {
@@ -42,7 +43,7 @@ async function findCameras(rounds, options, progress, crew) {
   const total = rounds.reduce((sum, r) => sum + r.photos.length, 0);
   const free = await arrange(rounds, options, (label, f) => progress(label, 0.4 * f), crew);
   const share = free ? free.views.length / total : 0;
-  if (share >= 0.8 && free.views.length >= 8) return free;
+  if (share >= 0.8 && free.views.length >= 8 && free.fit > FITS) return free;
 
   // Too little pattern, or photos that do not belong together.
   const plates = rounds.filter(({ photos, free: loose }) => !loose && photos.length >= 8 && photos.every((p) => p.width === photos[0].width && p.height === photos[0].height));
@@ -52,12 +53,12 @@ async function findCameras(rounds, options, progress, crew) {
       progress('Kamera und Drehung werden bestimmt', 0.42);
       const read = await crew.run('round', plates.map((round) => ({ round, options })));
       const scene = joinRounds(read, options, (f) => progress('Die zweite Runde wird eingepasst', 0.5 + 0.12 * f));
-      if (!free || free.views.length < 8 || scene.report.error < (share > 0.5 ? 1 : 2.2)) return scene;
+      if (!free || free.views.length < 8 || free.fit < FITS || scene.report.error < (share > 0.5 ? 1 : 2.2)) return scene;
     } catch (error) {
       problem = error;
     }
   }
-  if (free && free.views.length >= 6) return free;
+  if (free && free.views.length >= 6 && free.fit > 0.75) return free;
   throw problem;
 }
 const FEW =

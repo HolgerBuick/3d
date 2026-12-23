@@ -1,4 +1,7 @@
-import { segment, outline, complete, boundingBox } from './segment.js';
+import { segment, outline, complete, besides, boundingBox } from './segment.js';
+import { spreadHands } from './hands.js';
+import { cutOut, develop, encode, load, redevelop, shrink } from './photos.js';
+import { picturesOf, watchForPictures } from './frames.js';
 import { createViewer } from './viewer.js';
 import { demoPhotos } from './demo.js';
 import { toGlb } from './glb.js';
@@ -9,11 +12,11 @@ import {
 } from './store.js';
 
 const $ = (id) => document.getElementById(id);
-const OUTLINE_SIDE = 640; // longest side of the copy used for finding outlines
-const PHOTO_SIDE = 1600; // longest side of the copy used for the surface
 
-// Up to two full turns, the second from further up. Each:
-//   photos: [{ width, height, rgba, blob, url }], background: photo or null,
+// Up to two rounds of photos. Each:
+//   kind: 'free' (turned in the hand or walked around), 'plate' (one full turn on a
+//     plate in front of the fixed phone) or 'files' (whatever the user had),
+//   photos: [{ width, height, rgba, blob, url, focal }], background: photo or null,
 //   tilt: degrees the camera looked down, or null if unknown,
 //   point: where in the picture the object is, 0..1,
 //   planned: number of photos wanted, when taken with the camera
@@ -26,39 +29,6 @@ let stream = null;
 let tilt = null; // degrees the camera looks down, from the motion sensor
 let watcher = null;
 let wakeLock = null;
-
-// ---------- Photos ----------
-
-function shrink(image, w, h, side) {
-  const scale = Math.min(1, side / Math.max(w, h));
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.round(w * scale);
-  canvas.height = Math.round(h * scale);
-  const context = canvas.getContext('2d', { willReadFrequently: side === OUTLINE_SIDE });
-  context.imageSmoothingQuality = 'high';
-  context.drawImage(image, 0, 0, canvas.width, canvas.height);
-  return { canvas, context };
-}
-
-const encode = (canvas, quality) => new Promise((resolve, reject) =>
-  canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Das Bild konnte nicht verarbeitet werden.'))), 'image/jpeg', quality));
-
-async function load(source) {
-  // source: File, Blob or data URL
-  let image = source;
-  if (typeof source === 'string') image = await (await fetch(source)).blob();
-  if (image instanceof Blob) image = await createImageBitmap(image, { imageOrientation: 'from-image' });
-  const large = shrink(image, image.width, image.height, PHOTO_SIDE);
-  image.close();
-  return develop(large);
-}
-
-async function develop(large) {
-  const small = shrink(large.canvas, large.canvas.width, large.canvas.height, OUTLINE_SIDE);
-  const { width, height } = small.canvas;
-  const blob = await encode(large.canvas, 0.92);
-  return { width, height, rgba: small.context.getImageData(0, 0, width, height).data, blob, url: small.canvas.toDataURL('image/jpeg', 0.7) };
-}
 
 // ---------- Keeping the work safe ----------
 
@@ -75,14 +45,14 @@ function save() {
     const work = {
       attempt,
       settings: Object.fromEntries(SETTINGS.map((id) => [id, $(id).type === 'checkbox' ? $(id).checked : $(id).value])),
-      rounds: rounds.map(({ photos, background, tilt, point, planned, example }) => ({
-        photos: photos.map((p) => (p.id ??= newId())), background: background && (background.id ??= newId()), tilt, point, planned, example,
+      rounds: rounds.map(({ photos, background, tilt, point, planned, example, kind }) => ({
+        photos: photos.map((p) => (p.id ??= newId())), background: background && (background.id ??= newId()), tilt, point, planned, example, kind,
       })),
     };
     for (const photo of all) {
-      const { id, sure = null, url, blob } = photo;
+      const { id, sure = null, hand = null, focal = null, url, blob } = photo;
       if (photo.stored === sure) continue;
-      await savePhoto({ id, sure, url, jpeg: await blob.arrayBuffer() });
+      await savePhoto({ id, sure, hand, focal, url, jpeg: await blob.arrayBuffer() });
       photo.stored = sure;
     }
     await saveWork(work);
@@ -99,13 +69,8 @@ const newId = () => `${Date.now()}-${Math.random()}`;
 async function readBack(id) {
   const entry = id && (await readPhoto(id));
   if (!entry) return null;
-  const blob = new Blob([entry.jpeg], { type: 'image/jpeg' });
-  const image = await createImageBitmap(blob);
-  const small = shrink(image, image.width, image.height, OUTLINE_SIDE);
-  image.close();
-  const { width, height } = small.canvas;
-  const { data } = small.context.getImageData(0, 0, width, height);
-  return { id, width, height, rgba: data, blob, url: entry.url, sure: entry.sure, stored: entry.sure };
+  const photo = await redevelop(new Blob([entry.jpeg], { type: 'image/jpeg' }));
+  return { ...photo, id, url: entry.url, sure: entry.sure, hand: entry.hand ?? null, focal: entry.focal ?? undefined, stored: entry.sure };
 }
 
 // After the phone has thrown the app out of memory: carry on where it was.
@@ -177,14 +142,15 @@ const smart = (r = round) => $('method').value === 'smart' && !r?.example;
 function study(photo, r) {
   if (!smart(r) || photo.sure) return null;
   const { point } = r;
-  if (photo.study?.point !== point) photo.study = { point, done: find(photo, point) };
+  // On a plate the hand is gone when the photo is taken.
+  if (photo.study?.point !== point) photo.study = { point, done: find(photo, point, r.kind !== 'plate') };
   return photo.study.done;
 }
 
-async function find(photo, point) {
+async function find(photo, point, hands) {
   try {
-    const sure = await recognise(photo, point);
-    if (photo.study.point === point) photo.sure = sure; // else asked again meanwhile
+    const { sure, hand } = await recognise(photo, point, hands);
+    if (photo.study.point === point) Object.assign(photo, { sure, hand }); // else asked again meanwhile
   } catch (error) {
     console.warn(error);
     $('method').value = 'plain';
@@ -224,9 +190,10 @@ async function drawPreview() {
   if (!photo) return;
   const canvas = $('preview');
   const show = (m) => {
+    const { hand } = photo;
     const image = new ImageData(new Uint8ClampedArray(photo.rgba), photo.width, photo.height);
     if (m) {
-      for (let p = 0; p < m.length; p++) if (!m[p]) for (let k = 0; k < 3; k++) image.data[p * 4 + k] = image.data[p * 4 + k] * 0.15 + [10, 20, 60][k];
+      for (let p = 0; p < m.length; p++) if (!m[p] || hand?.[p]) for (let k = 0; k < 3; k++) image.data[p * 4 + k] = image.data[p * 4 + k] * 0.15 + [10, 20, 60][k];
     }
     canvas.width = photo.width;
     canvas.height = photo.height;
@@ -269,7 +236,8 @@ async function outlines(r, tell) {
     }
     masks.push(mask(photo, r));
   }
-  if (!smart(r)) return masks;
+  if (r.kind !== 'plate') spreadHands(r.photos, masks);
+  if (!smart(r) || !standing(r, masks)) return masks;
   const boxes = masks.map((m, i) => boundingBox(m, r.photos[i].width, r.photos[i].height));
   const areas = boxes.map((b) => b?.area ?? 0);
   const middle = (list) => [...list].sort((a, b) => a - b)[list.length >> 1];
@@ -284,7 +252,7 @@ async function outlines(r, tell) {
     ];
     const before = photo.sure;
     photo.sure = photo.study = null;
-    await study(photo, { point });
+    await study(photo, { ...r, point });
     const again = mask(photo, r);
     const area = again.reduce((a, b) => a + b, 0);
     if (Math.abs(Math.log((area + 1) / usual)) < Math.abs(Math.log((areas[i] + 1) / usual))) masks[i] = again;
@@ -301,7 +269,27 @@ async function outlines(r, tell) {
   return masks;
 }
 
-const usable = ({ photos }) => photos.length >= 8 && photos.every((p) => sameSize(p, photos[0]));
+// Whether phone and surroundings stayed where they were, so that one photo can be
+// judged by its neighbours.
+function standing({ kind, photos }, masks) {
+  if (kind === 'plate') return true;
+  if (kind === 'free' || photos.some((p) => !sameSize(p, photos[0]))) return false;
+  let same = 0;
+  for (let k = 1; k < photos.length; k++) {
+    const [a, b] = [photos[k - 1], photos[k]];
+    let calm = 0;
+    let all = 0;
+    for (let i = 0; i < masks[k].length; i += 53) {
+      if (masks[k][i] || masks[k - 1][i]) continue;
+      all++;
+      if (Math.abs(a.rgba[i * 4] - b.rgba[i * 4]) + Math.abs(a.rgba[i * 4 + 1] - b.rgba[i * 4 + 1]) < 24) calm++;
+    }
+    if (calm > all * 0.7) same++;
+  }
+  return same >= (photos.length - 1) * 0.8;
+}
+
+const usable = ({ photos }) => photos.length >= 8;
 
 function refresh() {
   rounds = rounds.filter((r) => r.photos.length || r === round);
@@ -310,10 +298,9 @@ function refresh() {
   for (const [r, { photos, background }] of rounds.entries()) {
     if (!photos.length) continue;
     const say = [`${photos.length} Fotos.`];
-    if (photos.some((p) => !sameSize(p, photos[0]))) say.push('Sie sind verschieden groß oder verschieden gedreht: bitte neu aufnehmen.');
-    else if (photos.length < 8) say.push('Bitte mindestens 8 Fotos rundherum.');
+    if (photos.length < 8) say.push('Bitte mindestens 8 Fotos rundherum, besser 30.');
     if (background && !sameSize(background, photos[0])) say.push('Das Foto ohne Gegenstand hat eine andere Größe und wird nicht benutzt.');
-    notes.push((r ? 'Von oben: ' : '') + say.join(' '));
+    notes.push((r ? 'Zweite Runde: ' : '') + say.join(' '));
   }
   $('status').textContent = notes.join(' ');
   $('thumbs').replaceChildren(
@@ -322,7 +309,7 @@ function refresh() {
         const button = document.createElement('button');
         const img = new Image();
         img.src = photo.url;
-        img.alt = `Foto ${i + 1}${r === rounds[0] ? '' : ' von oben'}`;
+        img.alt = `Foto ${i + 1}${r === rounds[0] ? '' : ' der zweiten Runde'}`;
         button.className = r === round && i === selected ? 'selected' : '';
         button.onclick = () => {
           round = r;
@@ -337,16 +324,22 @@ function refresh() {
   );
   $('settings').hidden = !rounds.length || !usable(rounds[0]);
   $('second').hidden = rounds.length > 1;
+  const plate = rounds[0]?.kind === 'plate';
+  $('secondNote').textContent = plate
+    ? 'Tipp: Eine zweite Runde schräg von oben zeigt auch die Oberseite und macht die Form genauer.'
+    : 'Tipp: Fehlt eine Seite? Nimm weitere Fotos auf. Der Gegenstand darf dafür anders liegen, zum Beispiel auf dem Kopf.';
+  $('second2').textContent = plate ? 'Runde von oben aufnehmen' : 'Weitere Fotos aufnehmen';
   const last = rounds.at(-1);
   $('resume').hidden = !last?.photos.length || !(last.planned > last.photos.length);
+  $('resumeNote').textContent = last?.kind === 'free' ? 'Du kannst noch Fotos hinzufügen.' : 'Die Aufnahme ist noch nicht ganz herum. Steht das Handy noch genau gleich?';
   save();
   if (!$('settings').hidden) drawPreview();
   prepare();
 }
 
-// Puts a new, empty round in place (0: from scratch, 1: the one from above).
-function begin(index) {
-  round = { photos: [], background: null, tilt: null, point: [0.5, 0.5] };
+// Puts a new, empty round in place (0: from scratch, 1: the second one).
+function begin(index, kind) {
+  round = { kind, photos: [], background: null, tilt: null, point: [0.5, 0.5] };
   rounds = index ? [rounds[0], round] : [round];
   selected = 0;
   return round;
@@ -365,11 +358,20 @@ for (const [id, index] of [['files', 0], ['files2', 1]]) {
     if (!files.length) return;
     try {
       const loaded = [];
-      for (const file of files) {
-        $('status').textContent = `Foto ${loaded.length + 1} von ${files.length} wird geladen …`;
-        loaded.push(await load(file));
+      let film = false;
+      for (const [k, file] of files.entries()) {
+        if (file.type.startsWith('video/')) {
+          film = true;
+          for await (const picture of picturesOf(file, (f) => ($('status').textContent = `Gute Bilder werden aus dem Video gesucht … ${Math.round(f * 100)} %`))) {
+            loaded.push(await develop(picture));
+          }
+        } else {
+          $('status').textContent = `Foto ${k + 1} von ${files.length} wird geladen …`;
+          loaded.push(await load(file));
+        }
       }
-      begin(index).photos = loaded;
+      if (!loaded.length) throw new Error('Im Video bewegt sich nichts.');
+      begin(index, film ? 'free' : 'files').photos = loaded;
       refresh();
     } catch (error) {
       fail(error);
@@ -398,7 +400,7 @@ $('demo').onclick = async () => {
     await new Promise((r) => setTimeout(r, 30));
     const demo = demoPhotos();
     for (const [r, { photos, background }] of demo.entries()) {
-      const target = begin(r);
+      const target = begin(r, 'plate');
       target.example = true; // comes with a perfect background photo
       target.background = await load(background);
       for (const url of photos) target.photos.push(await load(url));
@@ -438,13 +440,19 @@ const needsEmpty = () => !smart() && !round.background && !round.photos.length;
 
 function hint(problem) {
   const { photos } = round;
+  const free = round.kind === 'free';
   const wanted = Number($('count').value);
   const taken = photos.length + undeveloped;
   const full = taken >= wanted;
   const auto = $('auto').checked;
   let text;
   if (needsEmpty()) text = 'Zuerst der leere Teller, ohne Gegenstand. Tippe auf „Foto machen“.';
-  else if (full) text = 'Einmal ganz herum. Tippe auf „Fertig“.';
+  else if (full) text = free ? 'Genug Fotos. Tippe auf „Fertig“.' : 'Einmal ganz herum. Tippe auf „Fertig“.';
+  else if (free && !running && auto) {
+    text = taken
+      ? 'Pause. Du kannst jetzt umgreifen. Dann „Weiter“.'
+      : 'Gegenstand groß in den Kreis halten und auf „Start“ tippen. Dann langsam drehen oder langsam darum herumgehen.';
+  } else if (free) text = 'Langsam weiterdrehen und alle Seiten zeigen. Finger möglichst nur am Rand.';
   else if (!taken) {
     text = round === rounds[0]
       ? 'Handy anlehnen, Gegenstand in den Kreis stellen. Dann „Foto machen“.'
@@ -453,6 +461,7 @@ function hint(problem) {
   $('hint').textContent = problem ?? text;
   $('ringText').textContent = `${taken}/${wanted}`;
   $('ring').style.setProperty('--part', Math.min(1, taken / wanted));
+  $('shoot').textContent = !free || !auto ? 'Foto machen' : running ? 'Pause' : taken ? 'Weiter' : 'Start';
   $('shoot').disabled = full;
   $('undo').disabled = !taken && !round.background;
 }
@@ -461,22 +470,27 @@ function hint(problem) {
 // object is already being turned on.
 let developing = Promise.resolve();
 let undeveloped = 0;
+let running = false; // free: pictures are being taken by themselves
 
-function shoot(automatic) {
+// picture: from shrink(), or whatever the camera shows now
+function shoot(automatic, picture) {
   const r = round;
   const wanted = Number($('count').value);
   const taken = r.photos.length + undeveloped;
   if (taken >= wanted || !$('video').videoWidth) return;
-  if (automatic && (needsEmpty() || (smart() && !taken) || !$('auto').checked)) return;
+  const free = r.kind === 'free';
+  if (automatic && (free ? !running : needsEmpty() || (smart() && !taken) || !$('auto').checked)) return;
   const empty = needsEmpty();
   if (empty && undeveloped) return;
-  const large = shrink($('video'), $('video').videoWidth, $('video').videoHeight, PHOTO_SIDE);
+  const large = picture ?? shrink($('video'), $('video').videoWidth, $('video').videoHeight);
   undeveloped++;
   r.tilt ??= tilt;
   $('flash').classList.remove('on');
   void $('flash').offsetWidth; // restart the animation
   $('flash').classList.add('on');
-  beep(!empty && taken + 1 >= wanted ? 1320 : 880);
+  const last = !empty && taken + 1 >= wanted;
+  if (last) running = false;
+  beep(last ? 1320 : 880);
   if (!empty) hint();
   developing = developing.then(async () => {
     try {
@@ -505,7 +519,11 @@ async function check(photo, r, automatic) {
   const at = r.photos.indexOf(photo);
   // Once the object has been turned on, a gap would be worse than a poor photo.
   const latest = at === r.photos.length - 1 && !undeveloped && !watcher?.moving();
-  if (at >= 0 && $('capture').open && (missing || (automatic && box.clipped && latest))) {
+  if (r.kind === 'free') {
+    // One picture more or less does not matter here.
+    if (at >= 0 && missing) r.photos.splice(at, 1);
+    if (missing && $('capture').open) hint('Der Gegenstand ist nicht zu sehen. Halte ihn in den Kreis.');
+  } else if (at >= 0 && $('capture').open && (missing || (automatic && box.clipped && latest))) {
     r.photos.splice(at, 1);
     beep(300);
     if (!missing) hint('Hand oder Gegenstand ragt aus dem Bild. Bitte noch einmal bewegen.');
@@ -516,8 +534,9 @@ async function check(photo, r, automatic) {
 }
 
 // again: add to the photos of the last round instead of starting a new one
-async function photograph(index, again = false) {
-  $('camera').disabled = $('second2').disabled = $('resume2').disabled = true;
+async function photograph(index, kind, again = false) {
+  const free = kind === 'free';
+  for (const id of STARTERS) $(id).disabled = true;
   if (smart({})) warmUp();
   try {
     // iPhones ask for permission, which must happen directly after the tap.
@@ -527,10 +546,10 @@ async function photograph(index, again = false) {
     stream = await navigator.mediaDevices.getUserMedia({
       video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1440 } },
     });
-    // Apply 2× zoom where the browser allows it; otherwise note that we have 1×.
+    // On the plate, apply 2× zoom where the browser allows it; else note that we have 1×.
     const [track] = stream.getVideoTracks();
     try {
-      if (!(track.getCapabilities?.().zoom?.max >= 2)) throw new Error('no zoom');
+      if (free || !(track.getCapabilities?.().zoom?.max >= 2)) throw new Error('no zoom');
       await track.applyConstraints({ advanced: [{ zoom: 2 }] });
       $('zoom').value = '37';
     } catch {
@@ -542,8 +561,8 @@ async function photograph(index, again = false) {
       round = rounds.at(-1);
       $('count').value = String(round.planned);
     } else {
-      begin(index);
-      $('count').value = index ? '16' : '24';
+      begin(index, kind);
+      $('count').value = free ? '36' : index ? '16' : '24';
     }
     $('video').srcObject = stream;
     try {
@@ -552,21 +571,26 @@ async function photograph(index, again = false) {
       rounds = kept;
       throw error;
     }
+    running = false;
     hint();
     $('capture').showModal();
-    watcher = watchForStillness($('video'), () => shoot(true));
+    watcher = free
+      ? watchForPictures($('video'), (picture) => shoot(true, picture), () => running && hint('Zu schnell, die Bilder verwischen. Bitte langsamer.'))
+      : watchForStillness($('video'), () => shoot(true));
     round.planned = Number($('count').value);
     stayAwake();
   } catch (error) {
     stopCamera();
     fail(new Error(`Die Kamera ließ sich nicht öffnen (${error.message}). Nutze stattdessen „Fotos wählen“.`));
   } finally {
-    $('camera').disabled = $('second2').disabled = $('resume2').disabled = false;
+    for (const id of STARTERS) $(id).disabled = false;
   }
 }
-$('camera').onclick = () => photograph(0);
-$('second2').onclick = () => photograph(1);
-$('resume2').onclick = () => photograph(0, true);
+const STARTERS = ['cameraFree', 'camera', 'second2', 'resume2'];
+$('cameraFree').onclick = () => photograph(0, 'free');
+$('camera').onclick = () => photograph(0, 'plate');
+$('second2').onclick = () => photograph(1, rounds[0].kind === 'plate' ? 'plate' : 'free');
+$('resume2').onclick = () => photograph(0, rounds.at(-1).kind, true);
 
 function stopCamera() {
   window.removeEventListener('deviceorientation', onTilt);
@@ -577,7 +601,13 @@ function stopCamera() {
   maySleep();
 }
 
-$('shoot').onclick = () => shoot(false);
+$('shoot').onclick = () => {
+  if (round.kind === 'free' && $('auto').checked) {
+    beep(660); // the tap also switches the sound on
+    running = !running;
+    hint();
+  } else shoot(false);
+};
 $('undo').onclick = async () => {
   await developing;
   if (round.photos.length) round.photos.pop();
@@ -585,7 +615,10 @@ $('undo').onclick = async () => {
   save();
   hint();
 };
-$('auto').onchange = () => hint();
+$('auto').onchange = () => {
+  running = false;
+  hint();
+};
 $('count').onchange = () => {
   round.planned = Number($('count').value);
   save();
@@ -593,37 +626,19 @@ $('count').onchange = () => {
 };
 $('done').onclick = () => $('capture').close();
 $('capture').onclose = async () => {
+  running = false;
   stopCamera();
   await developing;
   const wanted = Number($('count').value);
   const { photos } = round;
   if (!photos.length) rounds = rounds.filter((r) => r !== round);
   refresh();
-  if (photos.length >= 8 && photos.length < wanted) {
+  if (round?.kind === 'plate' && photos.length >= 8 && photos.length < wanted) {
     $('status').textContent += ` Geplant waren ${wanted}: Ist der Teller nicht ganz herum, wird die Form falsch.`;
   }
 };
 
 // ---------- Building ----------
-
-// The sharper photo, cut down to the object to save memory.
-async function cutOut(photo, box) {
-  const image = await createImageBitmap(photo.blob);
-  const scale = image.width / photo.width;
-  const margin = 4;
-  const x = Math.max(0, box.x0 - margin);
-  const y = Math.max(0, box.y0 - margin);
-  const w = Math.min(photo.width, box.x1 + 1 + margin) - x;
-  const h = Math.min(photo.height, box.y1 + 1 + margin) - y;
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.round(w * scale);
-  canvas.height = Math.round(h * scale);
-  const context = canvas.getContext('2d', { willReadFrequently: true });
-  context.drawImage(image, -x * scale, -y * scale);
-  image.close();
-  const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
-  return { x, y, scale, width: canvas.width, height: canvas.height, rgba: data };
-}
 
 function compute(input, options) {
   return new Promise((resolve, reject) => {
@@ -640,11 +655,24 @@ function compute(input, options) {
       } else if (data.error) finish(reject, new Error(data.error));
       else finish(resolve, data.model);
     };
-    worker.postMessage({ rounds: input, options }, input.flatMap((r) => r.photos.flatMap((v) => [v.mask.buffer, v.tex.rgba.buffer])));
+    worker.postMessage({ rounds: input, options }, input.flatMap((r) => r.photos.flatMap((v) => [v.mask.buffer, v.tex.rgba.buffer, v.rgba.buffer])));
   });
 }
 
-function describe({ error, dropped, second, rounds: found }, clipped) {
+function describe(report, clipped) {
+  return report.way === 'free' ? describeFree(report) : describePlate(report, clipped);
+}
+
+function describeFree({ fit, placed, total, dropped, outlines: poor, unseen }) {
+  const notes = [placed >= total * 0.8 && fit > 0.85 ? `✓ ${placed} von ${total} Fotos passen zusammen.` : `${placed} von ${total} Fotos ließen sich zuordnen. Mehr Fotos in kleineren Schritten helfen.`];
+  if (fit <= 0.85) notes.push('Form und Fotos passen nur ungefähr zusammen.');
+  if (dropped.length) notes.push(`Nicht benutzt: Foto ${dropped.join(', ')}.`);
+  if (poor.length) notes.push(`Umriss nicht benutzt, weil unpassend: Foto ${poor.join(', ')}.`);
+  if (unseen > 0.3) notes.push('Von manchen Seiten gibt es keine Fotos, dort ist die Form geraten. Du kannst unten weitere Fotos aufnehmen.');
+  return notes.join(' ');
+}
+
+function describePlate({ error, dropped, second, rounds: found }, clipped) {
   const notes = [];
   if (error < 1) notes.push('✓ Die Fotos passen sehr gut zusammen.');
   else if (error < 2.2) notes.push('Die Fotos passen einigermaßen zusammen.');
@@ -661,7 +689,7 @@ $('build').onclick = () => build(1);
 async function build(count) {
   if (attempt) return;
   attempt = count;
-  const locked = ['build', 'clear', 'camera', 'files', 'second2', 'files2', 'resume2', 'demo'];
+  const locked = ['build', 'clear', 'cameraFree', 'camera', 'files', 'second2', 'files2', 'resume2', 'demo'];
   for (const id of locked) $(id).disabled = true;
   $('staying').textContent = count > 1
     ? 'Die App war unterbrochen. Deine Fotos sind noch da, die Berechnung wird wiederholt. Bitte lass die App jetzt offen.'
@@ -686,13 +714,22 @@ async function build(count) {
         number++;
         const m = masks[i];
         const box = boundingBox(m, photo.width, photo.height);
+        if (!box && r.kind !== 'plate') continue; // probably a photo of something else
         if (!box) throw new Error(`Auf Foto ${number} wurde kein Gegenstand gefunden.`);
         if (box.clipped) clipped++;
-        views.push({ width: photo.width, height: photo.height, mask: m, tex: await cutOut(photo, box) });
+        const { width, height, hand, focal } = photo;
+        const plain = r.kind === 'plate';
+        const maybe = plain || !smart(r) ? null : besides(photo.rgba, m, hand, width, height);
+        // Leave room for parts that turn out later to belong to the object.
+        const margin = plain ? 4 : Math.round(0.25 * Math.max(box.x1 - box.x0, box.y1 - box.y0));
+        const most = plain ? Infinity : Math.min(1.6e6, 5e7 / r.photos.length);
+        views.push({ number, width, height, mask: m, hand, maybe, focal, rgba: photo.rgba.slice(), tex: await cutOut(photo, box, margin, most) });
       }
       input.push({
         photos: views,
         first,
+        fixed: r.kind === 'plate',
+        free: r.kind === 'free' || views.length < r.photos.length || !standing(r, masks),
         elevation: r.tilt ?? (input.length ? 45 : 15),
         elevationSure: r.tilt !== null,
         fovLong: Number($('zoom').value),

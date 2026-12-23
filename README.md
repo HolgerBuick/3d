@@ -13,22 +13,36 @@ Finger drehen kann. Alles wird auf dem Handy berechnet, Fotos werden nie hochgel
 
 ## Aufnehmen
 
-1. Gegenstand auf einen Teller stellen. Helles, gleichmäßiges Licht, ruhiger
-   Hintergrund.
+**Frei aufnehmen** ist der einfachste Weg, für alles mit Muster, Schrift oder vielen
+Einzelheiten:
+
+1. Gegenstand groß in den Kreis halten oder hinstellen. Viel Licht.
+2. Auf **Start** tippen und ihn langsam in der Hand drehen, oder langsam um ihn
+   herumgehen. Die App macht die Bilder von selbst.
+3. Alle Seiten zeigen. Zum Umgreifen auf **Pause** tippen. Die Hand wird erkannt und
+   nicht mitgebaut.
+4. **3D-Modell erstellen**.
+
+Reihenfolge, Richtung und Abstand sind egal, und Bilder von etwas anderem sortiert die
+App aus. Es geht auch mit einem **Video** oder Fotos aus der Galerie. Fehlt eine Seite,
+nimm danach **weitere Fotos** auf.
+
+**Auf einem Teller** gelingen auch einfarbige Dinge ohne Muster:
+
+1. Gegenstand auf einen Teller stellen, ruhiger Hintergrund.
 2. Handy fest anlehnen, etwas höher als der Gegenstand. **Das Handy bleibt stehen,
-   der Gegenstand dreht sich.**
-3. **Mit der Kamera aufnehmen** und das erste Foto machen.
-4. Teller ein Stück weiterdrehen und Hand wegnehmen: Die App löst von selbst aus. So
+   der Gegenstand dreht sich.** Das erste Foto machen.
+3. Teller ein Stück weiterdrehen und Hand wegnehmen: Die App löst von selbst aus. So
    einmal ganz herum.
-5. Umrisse prüfen: Nur der Gegenstand soll hell sein. Sonst im Bild auf ihn tippen.
+4. Umrisse prüfen: Nur der Gegenstand soll hell sein. Sonst im Bild auf ihn tippen.
    Bei Tassen, Schalen und Vasen **Innen hohl** wählen.
-6. Empfohlen: **Runde von oben aufnehmen**. Das Handy steht dabei höher und schaut
-   schräg nach unten. Der Gegenstand darf dafür neu hingestellt werden, nur aufrecht.
-7. **3D-Modell erstellen**. Mit **Drehvideo machen und teilen** entsteht ein kurzes
-   Video, das jeder ohne die App ansehen kann.
+5. Empfohlen: **Runde von oben aufnehmen**, mit dem Handy höher und schräg nach unten.
+
+Mit **Drehvideo machen und teilen** entsteht ein kurzes Video, das jeder ohne die App
+ansehen kann.
 
 Eine kleine KI auf dem Handy erkennt den Gegenstand. Sie wird beim ersten Mal geladen
-(16 MB) und funktioniert danach auch ohne Internet. Auch wenn der Teller beim Drehen etwas
+(24 MB) und funktioniert danach auch ohne Internet. Auch wenn der Teller beim Drehen etwas
 verrutscht, gleicht die App das aus. Kameraneigung, Drehrichtung und ungleiche Drehschritte findet die App selbst heraus.
 
 Fotos und Einstellungen werden laufend auf dem Handy gesichert. Wird die App beim Wechsel
@@ -39,9 +53,12 @@ zu einer anderen App beendet, macht sie beim nächsten Öffnen dort weiter.
 - Vertiefungen misst die App, indem sie benachbarte Fotos vergleicht. Dafür müssen
   sie gemustert und auf mehreren Fotos gut zu sehen sein. Sonst werden sie ausgefüllt.
   Bei „Innen hohl“ ist die Wandstärke geschätzt, nicht gemessen.
-- Mit dem Handy um den Gegenstand herumzulaufen funktioniert nicht.
+- Einfarbige Dinge ohne Muster gelingen in der Hand nicht. Entweder auf dem Teller
+  aufnehmen, oder auf eine Zeitung stellen und darum herumgehen.
 - Glas und Spiegelndes gelingen schlecht.
-- Die Unterseite ist auf keinem Foto zu sehen und bleibt einfarbig.
+- Steht der Gegenstand auf einer bunten Unterlage, kann ein andersfarbiges Teil wie ein
+  Henkel fehlen, wenn die Erkennung es auf vielen Fotos übersieht.
+- Was auf keinem Foto zu sehen ist, wird geraten und bleibt einfarbig.
 - Die Proportionen stimmen, die wirkliche Größe ist unbekannt.
 
 ## For developers
@@ -53,14 +70,18 @@ Plain JavaScript without a build step. Serve the folder with any web server, e.g
 | --- | --- |
 | `js/app.js` | User interface, photo import, camera |
 | `js/capture.js` | Hands-free shutter |
-| `js/look.js` | The object recognition network |
+| `js/photos.js`, `js/frames.js` | Loading photos; picking sharp pictures from camera or video |
+| `js/look.js`, `js/hands.js` | The networks that recognise the object and the hand holding it |
 | `js/recognise.js`, `js/recognise-worker.js` | Runs it in the background |
 | `js/segment.js` | Turns its result, or a comparison with the background, into an outline |
 | `js/geometry.js` | Camera and turntable model |
+| `js/reconstruct.js`, `js/worker.js`, `js/crew.js` | The way from photos to model; spreading the work over processor cores |
+| `js/sfm/` | Free photos: structure from motion (`features` SIFT, `match`, `pose` minimal solvers, `mapper` incremental mapping, `adjust` bundle adjustment, `arrange` puts it together) |
+| `js/turntable.js` | Photos on a plate: camera positions from outlines alone |
 | `js/calibrate.js` | Finds camera tilt, axis and turning angles from the outlines |
 | `js/pattern.js` | Refines the angles by following the surface pattern |
 | `js/align.js` | Fits the second round of photos to the first |
-| `js/carve.js` | Carves the shape and builds the mesh |
+| `js/carve.js`, `js/mesh.js` | Carves the shape, builds the mesh |
 | `js/depth.js` | Measures hollows by comparing neighbouring photos |
 | `js/texture.js` | Covers the mesh with the photos |
 | `js/viewer.js`, `js/glb.js`, `js/store.js` | 3D view, `.glb` export, saved models and work in progress |
@@ -70,8 +91,12 @@ Plain JavaScript without a build step. Serve the folder with any web server, e.g
 When adding a file, also list it in `sw.js` and raise the cache number there.
 
 Test (needs Playwright with Chromium): `node test/e2e.mjs`.
-A sliding plate: `node test/slip.mjs`. Hollows (Node only): `node test/depth.mjs`. Being closed midway: `node test/resume.mjs`. Bad input (Node only): `node test/robust.mjs`
+Free photos: `node test/free.mjs [picture.png] [plain]`. Automatic pictures and video: `node test/film.mjs camera|file`. A sliding plate: `node test/slip.mjs`. Hollows (Node only): `node test/depth.mjs`. Being closed midway: `node test/resume.mjs`. Bad input (Node only): `node test/robust.mjs`
 
 [three.js](https://threejs.org) is included in `vendor/` under the MIT licence,
 [MediaPipe](https://github.com/google-ai-edge/mediapipe) Tasks Vision 0.10.14 with its
-"Magic Touch" model in `vendor/vision/` under the Apache 2.0 licence.
+"Magic Touch" and "Hand Landmarker" models in `vendor/vision/` under the Apache 2.0 licence.
+
+The free way follows Schönberger & Frahm, *Structure-from-Motion Revisited* (2016);
+features after Lowe (2004), five-point solver after Nistér (2004), matching after Cheng
+et al. (2014). Own implementation, no code taken over.

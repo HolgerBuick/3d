@@ -277,13 +277,33 @@ function standing({ kind, photos }, masks) {
   let same = 0;
   for (let k = 1; k < photos.length; k++) {
     const [a, b] = [photos[k - 1], photos[k]];
-    let calm = 0;
-    let all = 0;
-    for (let i = 0; i < masks[k].length; i += 53) {
-      if (masks[k][i] || masks[k - 1][i]) continue;
-      all++;
-      if (Math.abs(a.rgba[i * 4] - b.rgba[i * 4]) + Math.abs(a.rgba[i * 4 + 1] - b.rgba[i * 4 + 1]) < 24) calm++;
+    // Small patches, not pixels: they do not change by noise alone.
+    const pairs = [];
+    for (let y = 2; y < a.height - 2; y += 7) {
+      for (let x = 2; x < a.width - 2; x += 7) {
+        const patch = [0, 0, 0, 0];
+        let free = true;
+        for (let dy = -2; dy <= 2 && free; dy++) {
+          for (let dx = -2; dx <= 2; dx++) {
+            const i = (y + dy) * a.width + x + dx;
+            if (masks[k][i] || masks[k - 1][i]) {
+              free = false;
+              break;
+            }
+            for (let c = 0; c < 2; c++) {
+              patch[c] += a.rgba[i * 4 + c] / 25;
+              patch[c + 2] += b.rgba[i * 4 + c] / 25;
+            }
+          }
+        }
+        if (free) pairs.push(patch);
+      }
     }
+    // The camera may have changed the exposure in between.
+    const gains = pairs.map(([r, g, R, G]) => (r + g + 1) / (R + G + 1)).sort((p, q) => p - q);
+    const gain = gains[gains.length >> 1] ?? 1;
+    const all = pairs.length;
+    const calm = pairs.filter(([r, g, R, G]) => Math.abs(r - gain * R) + Math.abs(g - gain * G) < 24).length;
     if (calm > all * 0.7) same++;
   }
   return same >= (photos.length - 1) * 0.8;

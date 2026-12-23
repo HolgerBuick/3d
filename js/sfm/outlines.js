@@ -8,6 +8,7 @@ import { between } from './pose.js';
 import { cross, dot, flip, invertSymmetric, minus, times, unit } from './linear.js';
 
 const GOOD = 0.85; // outlines that overlap that much with the others are fine
+const PATIENCE = 30000; // milliseconds for looking again
 const FAIR = 0.6; // and less than this are of no use
 
 // The line through the middle of an outline.
@@ -157,7 +158,8 @@ export async function refocus({ views, ball }, again, tell) {
   if (!learn() || !learn()) return [];
   if (views.every((v) => fits(v) >= GOOD)) return [];
   const most = 2 * views.length;
-  for (let k = 0; k < most; k++) {
+  const end = performance.now() + PATIENCE;
+  for (let k = 0; k < most && performance.now() < end; k++) {
     // From the photos that are certain to those next to them: the shape is only known
     // well as seen from there.
     const away = (v) => Math.min(...trusted.map((o) => (o === v ? Infinity : between(o.eye, v.eye))));

@@ -9,6 +9,7 @@ import { recognise, warmUp, releaseRecogniser } from './recognise.js';
 import { watchForStillness, beep } from './capture.js';
 import * as making from './making.js';
 import { overview } from './report.js';
+import { waysFor } from './steps.js';
 import {
   saveModel, listModels, deleteModel, savePhoto, readPhoto, listPhotoIds, deletePhoto, saveWork, readWork,
 } from './store.js';
@@ -732,12 +733,12 @@ async function build(count) {
   const locked = ['build', 'clear', 'cameraFree', 'camera', 'files', 'second2', 'files2', 'resume2', 'demo'];
   for (const id of locked) $(id).disabled = true;
   const chosen = rounds.filter(usable);
-  const names = ['find', ...(chosen.every((r) => r.kind === 'plate') ? ['plate'] : ['spots', 'compare', 'places']), 'shape', ...($('deepen').checked ? ['depth'] : []), 'surface', 'save'];
+  const ending = ['shape', ...($('deepen').checked ? ['depth'] : []), 'surface', 'save'];
   const before = count > 1 && making.interrupted();
   let stopped = false;
   halt = null;
   making.begin(
-    names,
+    ['find', ...waysFor(chosen.map((r) => ({ photos: r.photos, free: r.kind === 'free' }))), ...ending],
     chosen.reduce((sum, r) => sum + r.photos.length, 0),
     count > 1
       ? `Das Handy hatte die App geschlossen${before ? `, beim Schritt „${before}“` : ''}. Deine Fotos sind noch da. Das ist Versuch ${count} von 3, er braucht weniger Speicher. Bitte lass die App offen.`
@@ -791,6 +792,7 @@ async function build(count) {
     await saving;
     await releaseRecogniser();
     if (stopped) throw new Stopped();
+    making.expect([...waysFor(input), ...ending]);
     const model = await compute(input, {
       helpers: [4, 2, 1][count - 1],
       direction: Number($('direction').value),

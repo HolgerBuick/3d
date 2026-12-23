@@ -34,6 +34,9 @@ export function tell(name, part, detail = '') {
   show();
 }
 
+// The steps that follow the current one, as soon as that is known better.
+export const expect = (names) => steps.expect(names);
+
 // state: 'good' | 'poor' (there is a model, but not a good one) | 'none'
 export function end(state, title, text) {
   steps.end(state === 'none' ? 'failed' : 'done');

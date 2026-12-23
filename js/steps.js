@@ -16,7 +16,14 @@ const STEPS = {
   surface: ['Fotos auf die Form auftragen', 0.05, 3],
   save: ['Modell fertigstellen', 0, 1],
 };
+const FREE = ['spots', 'compare', 'places']; // always come together
 const SPEED = 'speed'; // where the measured speed is kept
+
+// Whether these photos may be one full turn on a plate. round: see reconstruct.js.
+export const maybePlate = ({ photos, free }) => !free && photos.length >= 8 && photos.every((p) => p.width === photos[0].width && p.height === photos[0].height);
+
+// The steps that find out from where the photos were taken.
+export const waysFor = (rounds) => (rounds.every(maybePlate) ? ['plate'] : FREE);
 
 // names: the steps to expect, others are added when they turn out to be necessary.
 export function plan(names, photos, now = () => performance.now() / 1000) {
@@ -43,7 +50,11 @@ export function plan(names, photos, now = () => performance.now() / 1000) {
     // Step `name` is done to `part` (0..1). Steps never go back.
     tell(name, part) {
       let step = steps.find((s) => s.name === name);
-      if (!step) steps.splice(steps.indexOf(current) + 1, 0, (step = { name, part: 0, state: 'open', took: 0 }));
+      if (!step) {
+        const missing = name === FREE[0] ? FREE : [name];
+        steps.splice(steps.indexOf(current) + 1, 0, ...missing.map((n) => ({ name: n, part: 0, state: 'open', took: 0 })));
+        step = steps.find((s) => s.name === name);
+      }
       if (step.state === 'done') return;
       if (step !== current) {
         if (current) close(current, 'done');
@@ -53,6 +64,10 @@ export function plan(names, photos, now = () => performance.now() / 1000) {
         step.state = 'now';
       }
       step.part = Math.max(step.part, Math.min(1, part));
+    },
+    // More is known now: these steps follow the current one.
+    expect(next) {
+      steps.splice(steps.indexOf(current) + 1, Infinity, ...next.map((name) => ({ name, part: 0, state: 'open', took: 0 })));
     },
     end(state) {
       if (current) close(current, state);

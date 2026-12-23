@@ -11,6 +11,7 @@ import { FITS, arrange, findSpots } from './sfm/arrange.js';
 import { compare } from './sfm/match.js';
 import { map } from './sfm/mapper.js';
 import { toMesh } from './mesh.js';
+import { maybePlate } from './steps.js';
 import { paint } from './texture.js';
 import { MISMATCH, joinRounds, readRound } from './turntable.js';
 
@@ -43,7 +44,7 @@ export async function reconstruct(rounds, options, progress = () => {}, crew = m
 
 async function findCameras(rounds, options, progress, crew) {
   const total = rounds.reduce((sum, r) => sum + r.photos.length, 0);
-  const plates = rounds.filter(({ photos, free: loose }) => !loose && photos.length >= 8 && photos.every((p) => p.width === photos[0].width && p.height === photos[0].height));
+  const plates = rounds.filter(maybePlate);
   let problem = null;
   let turned; // undefined: not tried yet
   const turntable = async () => {

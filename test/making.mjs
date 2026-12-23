@@ -40,7 +40,10 @@ try {
     seen.forEach(([v], k) => k && assert.ok(v >= seen[k - 1][0], 'the bar never goes back'));
     const jumps = seen.map(([v], k) => (k ? v - seen[k - 1][0] : 0));
     console.log('largest jump', Math.max(...jumps));
-    assert.ok(phases.length >= 7, 'every step is shown');
+    assert.ok(Math.max(...jumps) < 0.2, 'the bar does not jump');
+    const listed = await page.locator('#steps li span').allTextContents();
+    assert.deepEqual(phases.map((p) => p.split(': ')[1]), listed, 'every step is shown');
+    assert.ok(phases.length >= 6 && phases.every((p) => p.includes(` von ${listed.length}:`)), 'the number of steps is right from the start');
     assert.equal(await page.getAttribute('#making', 'data-state'), 'good');
     assert.match(await page.textContent('#makingTitle'), /fertig/);
     await page.click('#see');

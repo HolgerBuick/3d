@@ -33,6 +33,15 @@ export function paint({ positions, normals, indices }, views, grid, tell = () =>
   const N = positions.length / 3;
   const eyes = views.map((v) => v.eye);
 
+  // 1 = solid, 2 = right next to it. Values just below solid do not count by
+  // themselves: that is also what is left where depth.js took something away.
+  const solid = new Uint8Array(field.length);
+  for (let i = 0; i < field.length; i++) if (field[i] > 0.5) solid[i] = 1;
+  for (const d of [1, nx, nx * ny]) {
+    const before = Uint8Array.from(solid);
+    for (let i = d; i < field.length - d; i++) if (!before[i] && (before[i - d] || before[i + d])) solid[i] = 2;
+  }
+
   const blocked = (p, d) => {
     for (let k = 2.5; ; k++) {
       const x = Math.round((p[0] + d[0] * k * step - origin[0]) / step);
@@ -40,7 +49,8 @@ export function paint({ positions, normals, indices }, views, grid, tell = () =>
       const z = Math.round((p[2] + d[2] * k * step - origin[2]) / step);
       if (x < 0 || y < 0 || z < 0 || x >= nx || y >= ny || z >= nz) return false;
       // Further away a near miss counts too: the shape is not exact to the hair.
-      if (field[x + nx * (y + ny * z)] > (k > 8 ? 0.02 : 0.5)) return true;
+      const there = solid[x + nx * (y + ny * z)];
+      if (there === 1 || (there && k > 8)) return true;
     }
   };
 

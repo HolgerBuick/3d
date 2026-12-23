@@ -49,6 +49,15 @@ export function carve(views, { min, max }, resolution, progress) {
   return { field, size, origin, step };
 }
 
+// Takes away whatever is below the table. floor: its height, or undefined.
+export function cut({ field, size: [nx, ny], origin, step }, floor) {
+  if (floor === undefined) return;
+  for (let i = 0; i < field.length; i++) {
+    const above = origin[1] + (((i / nx) | 0) % ny) * step - floor;
+    field[i] = Math.min(field[i], Math.max(0, Math.min(1, 0.5 + above / (2 * step))));
+  }
+}
+
 // Photos from one height cannot tell a flat top or bottom from a cone: the hull
 // keeps a tip there whose slope equals the viewing angle. Walk in from the end
 // and cut where the outline stops widening that fast, i.e. at the real rim.
@@ -142,5 +151,79 @@ export function hollow({ field, size }, wall) {
       field[at] = Math.min(field[at], Math.max(0, floor, 0.5 + (thick - inside[i]) / 4));
     }
     above = reached;
+  }
+}
+
+// Behind an object nobody walked round, the hull runs on to a long wedge: every
+// outline fits it. Nothing is known there but that the thing hardly reaches far beyond
+// what was seen of it. So close it straight behind the seen surface.
+export function closeBehind({ field, size, origin, step }, views) {
+  const [nx, ny, nz] = size;
+  const layer = nx * ny;
+  const inside = (x, y, z) => x >= 0 && y >= 0 && z >= 0 && x < nx && y < ny && z < nz && field[x + nx * y + layer * z] > 0.5;
+  // Which way a spot faces, from the solid cells around it.
+  const facing = (x, y, z) => {
+    const n = [0, 0, 0];
+    for (let c = -2; c <= 2; c++) for (let b = -2; b <= 2; b++) for (let a = -2; a <= 2; a++) {
+      if (!inside(x + a, y + b, z + c)) continue;
+      n[0] -= a;
+      n[1] -= b;
+      n[2] -= c;
+    }
+    const length = Math.hypot(...n) || 1;
+    return n.map((v) => v / length);
+  };
+  const free = (x, y, z, d) => {
+    for (let k = 3; ; k++) {
+      const [a, b, c] = [Math.round(x + k * d[0]), Math.round(y + k * d[1]), Math.round(z + k * d[2])];
+      if (a < 0 || b < 0 || c < 0 || a >= nx || b >= ny || c >= nz) return true;
+      if (inside(a, b, c)) return false;
+    }
+  };
+  const seen = [];
+  let all = 0;
+  for (let z = 1; z < nz - 1; z++) {
+    for (let y = 1; y < ny - 1; y++) {
+      for (let x = 1 + ((y + z) % 3); x < nx - 1; x += 3) {
+        if (!inside(x, y, z)) continue;
+        if (inside(x - 1, y, z) && inside(x + 1, y, z) && inside(x, y - 1, z) && inside(x, y + 1, z) && inside(x, y, z - 1) && inside(x, y, z + 1)) continue;
+        all++;
+        const n = facing(x, y, z);
+        let count = 0;
+        for (const { eye } of views) {
+          const d = [eye[0] - origin[0] - x * step, eye[1] - origin[1] - y * step, eye[2] - origin[2] - z * step];
+          const length = Math.hypot(...d);
+          for (let k = 0; k < 3; k++) d[k] /= length;
+          if (d[0] * n[0] + d[1] * n[1] + d[2] * n[2] > 0.3 && free(x, y, z, d) && ++count === 2) break;
+        }
+        if (count === 2) seen.push(x, y, z);
+      }
+    }
+  }
+  const points = seen.length / 3;
+  if (points < 200 || points > 0.8 * all) return;
+  // Only from directions nobody looked from: elsewhere the outlines know better.
+  const eyes = views.map(({ eye }) => eye.map((v) => v / Math.hypot(...eye)));
+  const limits = [];
+  const DIRECTIONS = 300;
+  for (let i = 0; i < DIRECTIONS; i++) {
+    const y = 1 - (2 * i + 1) / DIRECTIONS;
+    const r = Math.sqrt(1 - y * y);
+    const d = [r * Math.cos(i * 2.39996), y, r * Math.sin(i * 2.39996)];
+    if (eyes.some((e) => e[0] * d[0] + e[1] * d[1] + e[2] * d[2] > 0.2)) continue;
+    const reach = new Float32Array(points);
+    for (let k = 0; k < points; k++) reach[k] = seen[3 * k] * d[0] + seen[3 * k + 1] * d[1] + seen[3 * k + 2] * d[2];
+    reach.sort();
+    limits.push([...d, reach[Math.floor(0.995 * points)] + 1]);
+  }
+  for (let z = 0, i = 0; z < nz; z++) {
+    for (let y = 0; y < ny; y++) {
+      for (let x = 0; x < nx; x++, i++) {
+        if (!field[i]) continue;
+        let left = 1;
+        for (const [a, b, c, most] of limits) left = Math.min(left, 0.5 + (most - a * x - b * y - c * z) / 2);
+        if (left < field[i]) field[i] = Math.max(0, left);
+      }
+    }
   }
 }

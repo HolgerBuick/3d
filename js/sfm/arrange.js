@@ -1,12 +1,15 @@
 // The free way: from photos in any order to a scene for build() in reconstruct.js.
 import { boundingBox } from '../segment.js';
-import { carve } from '../carve.js';
+import { carve, cut } from '../carve.js';
 import { sample, signedDistance } from '../calibrate.js';
 import { apply } from '../geometry.js';
 import { detect, digest } from './features.js';
 import { candidates } from './match.js';
+import { between } from './pose.js';
 import { repair } from './repair.js';
-import { cross, dot, flip, invertSymmetric, minus, product, times, unit } from './linear.js';
+import { coverage, focus, judgeOutlines, refocus, solidOf, vote } from './outlines.js';
+import { around as aroundIt, ground, offTable } from './ground.js';
+import { cross, dot, flip, minus, product, times, unit } from './linear.js';
 
 const SIDE = 900; // longest side of the picture searched for spots
 // Smaller pictures are enlarged first, as Lowe suggests: that way small details count
@@ -214,9 +217,18 @@ export async function arrange(rounds, options, progress, crew) {
         if (promising.length < 2 && agreement > 0.85 * reached[0].agreement && promising.every((z) => Math.abs(Math.log(z / zoom)) > 0.08)) promising.push(zoom);
       }
       if (!promising.length) promising = [1];
+      // The main camera of phones sees some 65 degrees. If that explains the photos as
+      // well as anything else, it is what they were taken with.
+      const usual = (z) => Math.abs(Math.log((z * own[0].focal) / Math.max(own[0].cx, own[0].cy) / 2 / 0.78));
+      promising.sort((a, b) => usual(a) - usual(b));
     }
 
-    const all = await attempt(promising, false, (f) => place(promising === zooms ? 0.95 * f : 0.35 + 0.6 * f));
+    const all = [];
+    for (const [k, zoom] of promising.entries()) {
+      all.push(...(await attempt([zoom], false, (f) => place(0.35 + (0.6 * (k + f)) / promising.length))));
+      if (all[0]?.placed >= 0.7 * useful.length) break;
+    }
+    all.sort((p, q) => q.agreement - p.agreement);
 
     // Photos left over are often slanted views. Look at them more closely.
     const left = all.length ? useful.flatMap((_, i) => (all[0].poses[i] ? [] : [i])) : [];
@@ -231,68 +243,140 @@ export async function arrange(rounds, options, progress, crew) {
       const [better] = await crew.run('map', [{ photos: bare(again), matches: [...kept, ...fresh], limit: LIMIT, zoom }], (f) => progress('slanted', 0.7 + 0.3 * f));
       if (better && better.placed > all[0].placed) all.unshift(better);
     }
+    let standing = false;
     for (const found of all) {
-      const result = found.placed >= 6 ? scene(useful, photos.length, { ...found, whole }) : null;
+      let place = found.placed >= 6 ? locate(useful, found) : null;
+      // Hardly anything fits: whatever comes next will do better.
+      if (place && options.again && (whole || found.placed > 0.5 * useful.length)) {
+        // Now that it is known where the object is, wrong outlines show; and where to look.
+        const better = await refocus(place, options.again, (f) => progress('outlines', f));
+        for (const v of better) Object.assign(useful.find((p) => p.number === v.number), v);
+        if (better.length) place = locate(useful, found);
+      }
+      standing = false;
+      if (place && around && (whole || found.placed > 0.5 * useful.length)) {
+        progress('table', 0);
+        const points = whole ? found.points.map(({ X }) => place.into(X)) : await aroundIt(place.views, crew, (f) => progress('table', f));
+        standing = points.length > 100;
+        const table = standing && ground(points, place.views, solidOf(vote(place.views.filter((v) => v.trusted), place.ball)), place.ball.max[0] / 1.6, [0, 1, 0]);
+        const cleared = table ? offTable(place.views, table) : [];
+        if (cleared.length) {
+          for (const { number, mask } of cleared) {
+            const p = useful.find((o) => o.number === number);
+            const whole = largest(mask, p.width);
+            if (whole.reduce((sum, m) => sum + m, 0) < 0.1 * p.mask.reduce((sum, m) => sum + m, 0)) continue;
+            const clear = signedDistance(whole, p.width, p.height);
+            Object.assign(p, { mask: whole, clear, sdf: p.hand ? signedDistance(whole.map((m, i) => m | p.hand[i]), p.width, p.height) : clear, box: boundingBox(whole, p.width, p.height), maybe: null });
+          }
+          const to = place;
+          place = locate(useful, found) ?? place;
+          // The same table, seen from the new middle of the object.
+          if (place !== to) {
+            const again = ground(points.map(to.back).map(place.into), place.views, solidOf(vote(place.views.filter((v) => v.trusted), place.ball)), place.ball.max[0] / 1.6, [0, 1, 0]);
+            if (again) place = turned(place, again);
+          }
+        } else if (table) place = turned(place, table);
+      }
+      const result = place && scene(useful, photos.length, { ...found, whole, standing }, place);
       clues.placed = Math.max(clues.placed, found.placed);
-      const value = result ? result.views.length * result.fit ** 2 : 0;
+      const spread = result?.report.spread ?? 0;
+      const value = result ? result.views.length * result.fit ** 2 * Math.min(1, spread / 90) : 0;
       if (value > most) [best, most] = [result, value];
+      // Seen from one side only? Perhaps the surroundings know better.
+      if (!whole && around && spread < 60) continue;
       if (best && best.fit > FITS && best.views.length >= useful.length * 0.7) return { scene: best, clues };
+      // The cameras are known, nothing would change that.
+      if (standing && found.placed >= useful.length * 0.85) return { scene: best, clues };
     }
   }
   return { scene: best, clues };
 }
 
-// Brings everything into handy coordinates (object at the origin, Y up, typical
-// camera distance 1) and checks the outlines against each other.
-function scene(photos, total, { poses, points, error, whole }) {
+// Brings the cameras into handy coordinates: object at the origin, Y up, typical
+// distance 1.
+function locate(photos, { poses, error }) {
   let views = photos.flatMap((photo, i) => (poses[i] ? [{ ...photo, ...poses[i] }] : []));
-  // Where the lines through the middle of the outlines meet.
-  const A = [0, 0, 0, 0, 0, 0];
-  const b = [0, 0, 0];
-  for (const v of views) {
-    const back = flip(v.R);
-    const u = [((v.box.x0 + v.box.x1 + 1) / 2 - v.width / 2) / v.focal, ((v.box.y0 + v.box.y1 + 1) / 2 - v.height / 2) / v.focal, 1];
-    const d = unit(times(back, u));
-    const c = times(back, v.t).map((x) => -x);
-    const m = [1 - d[0] * d[0], -d[0] * d[1], -d[0] * d[2], 1 - d[1] * d[1], -d[1] * d[2], 1 - d[2] * d[2]];
-    m.forEach((x, k) => (A[k] += x));
-    b[0] += m[0] * c[0] + m[1] * c[1] + m[2] * c[2];
-    b[1] += m[1] * c[0] + m[3] * c[1] + m[4] * c[2];
-    b[2] += m[2] * c[0] + m[4] * c[1] + m[5] * c[2];
-  }
-  const I = invertSymmetric(A);
-  if (!I) return null;
-  const middle = [I[0] * b[0] + I[1] * b[1] + I[2] * b[2], I[1] * b[0] + I[3] * b[1] + I[4] * b[2], I[2] * b[0] + I[4] * b[1] + I[5] * b[2]];
+  const found = focus(views);
+  if (!found) return null;
+  const { middle, near } = found;
   const depth = (v) => times(v.R, middle)[2] + v.t[2];
-  views = views.filter((v) => depth(v) > 0);
-  if (views.length < 6) return null;
+  views = views.map((v, i) => ({ ...v, trusted: near[i] })).filter((v) => depth(v) > 0);
+  if (views.length < 6 || views.filter((v) => v.trusted).length < 3) return null;
   const scale = 1 / median(views.map(depth));
 
   // Upright as in most photos; if they show it every way up, as in the first one.
   const mean = [0, 1, 2].map((k) => views.reduce((s, v) => s - v.R[3 + k], 0) / views.length);
   const upright = Math.hypot(...mean) > 0.55;
-  const up = unit(upright ? uprightOf(views, unit(mean)) : views[0].R.slice(3, 6).map((v) => -v));
+  const up = unit(upright ? uprightOf(views) : views[0].R.slice(3, 6).map((v) => -v));
   const towards = views[0].R.slice(6, 9).map((v) => -v);
   const right = unit(cross(up, towards));
   const Q = [...right, ...up, ...cross(right, up)];
   views = views.map((v) => {
     const R = product(v.R, flip(Q));
     const t = times(v.R, middle).map((x, k) => (x + v.t[k]) * scale);
-    const P = new Float64Array(12);
-    for (let k = 0; k < 4; k++) {
-      const column = k < 3 ? [R[k], R[3 + k], R[6 + k]] : t;
-      P[k] = v.focal * column[0] + (v.width / 2) * column[2];
-      P[4 + k] = v.focal * column[1] + (v.height / 2) * column[2];
-      P[8 + k] = column[2];
-    }
-    return { ...v, R, t, P, eye: times(flip(R), t).map((x) => -x), zoom: v.focal / t[2], open: v.box.clipped, tolerance: Math.min(1.5, error) };
+    return { ...v, R, t, P: projection(v, R, t), eye: times(flip(R), t).map((x) => -x), zoom: v.focal / t[2], open: v.box.clipped, tolerance: Math.min(1.5, error) };
   });
 
-  const radius = median(views.map((v) => (Math.hypot(v.box.x1 - v.box.x0, v.box.y1 - v.box.y0) / 2 / v.focal) * v.t[2])) * 1.6;
+  const radius = median(views.filter((v) => v.trusted).map((v) => (Math.hypot(v.box.x1 - v.box.x0, v.box.y1 - v.box.y0) / 2 / v.focal) * v.t[2])) * 1.6;
   const ball = { min: [-radius, -radius, -radius], max: [radius, radius, radius] };
+  return { views, ball, upright, into: (X) => times(Q, minus(X, middle)).map((x) => x * scale), back: (Y) => times(flip(Q), Y).map((y, k) => y / scale + middle[k]) };
+}
+
+// The largest connected part of an outline.
+function largest(mask, width) {
+  const out = new Uint8Array(mask.length);
+  const seen = new Uint8Array(mask.length);
+  let best = [];
+  for (let start = 0; start < mask.length; start++) {
+    if (!mask[start] || seen[start]) continue;
+    const part = [start];
+    seen[start] = 1;
+    for (let k = 0; k < part.length; k++) {
+      const p = part[k];
+      for (const o of [p - width, p + width, p % width ? p - 1 : -1, (p + 1) % width ? p + 1 : -1]) {
+        if (!mask[o] || seen[o]) continue;
+        seen[o] = 1;
+        part.push(o);
+      }
+    }
+    if (part.length > best.length) best = part;
+  }
+  for (const p of best) out[p] = 1;
+  return out;
+}
+
+function projection({ focal, width, height }, R, t) {
+  const P = new Float64Array(12);
+  for (let k = 0; k < 4; k++) {
+    const column = k < 3 ? [R[k], R[3 + k], R[6 + k]] : t;
+    P[k] = focal * column[0] + (width / 2) * column[2];
+    P[4 + k] = focal * column[1] + (height / 2) * column[2];
+    P[8 + k] = column[2];
+  }
+  return P;
+}
+
+// The same place with the table lying level. table: from ground.js.
+function turned({ views, into, ...rest }, { up, height }) {
+  const right = unit(cross(up, [0, 0, 1]));
+  const Q = [...right, ...up, ...cross(right, up)];
+  return {
+    ...rest,
+    upright: true,
+    floor: height,
+    into: (X) => times(Q, into(X)),
+    views: views.map((v) => {
+      const R = product(v.R, flip(Q));
+      return { ...v, R, P: projection(v, R, v.t), eye: times(Q, v.eye) };
+    }),
+  };
+}
+
+// Checks the outlines against each other and finds the space the object takes up.
+function scene(photos, total, { points, error, whole, standing: still }, { views, ball, upright, into, floor }) {
   // Not if the surroundings stay with the object, like a cloth it stands on: they
   // look alike from all sides too, and colour alone cannot tell them apart.
-  const repaired = whole ? 0 : repair(views, ball) + repair(views, ball); // the second time with better neighbours
+  const repaired = whole || still ? 0 : repair(views, ball) + repair(views, ball); // the second time with better neighbours
   if (repaired) {
     for (const v of views) {
       v.clear = signedDistance(v.mask, v.width, v.height);
@@ -307,22 +391,31 @@ function scene(photos, total, { poses, points, error, whole }) {
   const q = [0, 0, 0];
   const onObject = points.flatMap(({ X, seen }) => {
     if (seen.length < 3) return [];
-    const Y = times(Q, minus(X, middle)).map((x) => x * scale);
+    const Y = into(X);
     let yes = 0;
     for (const i of seen) {
       const v = byNumber.get(photos[i].number);
-      if (v) yes += sample(v.clear, v.width, v.height, ...apply(v.P, Y[0], Y[1], Y[2], q).slice(0, 2)) > 0 ? 1 : 0;
+      if (v && !v.astray) yes += sample(v.clear, v.width, v.height, ...apply(v.P, Y[0], Y[1], Y[2], q).slice(0, 2)) > 0 ? 1 : 0;
     }
     return yes > 0.6 * seen.length ? [Y] : [];
   });
   judgeOutlines(views, onObject, ball);
   const rough = carve(views.filter((v) => v.carves), ball, 64, () => {});
+  if (floor !== undefined) {
+    // What the outlines show above the surface must still fill them.
+    const carving = views.filter((v) => v.carves);
+    const full = coverage(carving, rough);
+    const above = { ...rough, field: Float32Array.from(rough.field) };
+    cut(above, floor);
+    if (coverage(carving, above) > full - 0.03) rough.field = above.field;
+    else floor = undefined;
+  }
   const space = extent(rough);
   if (!space) return null;
   // Outlines that had to be left out for not fitting count against it as well; a few
   // are normal, recognition is not always right.
   const strange = views.filter((v) => !v.carves).length / views.length;
-  const fit = coverage(views, rough) * (1 - Math.max(0, strange - 0.1));
+  const fit = coverage(views.filter((v) => v.carves), rough) * (1 - Math.max(0, strange - (still ? 0.4 : 0.15)));
 
   const placed = new Set(views.map((v) => v.number));
   const eyes = views.map((v) => v.eye);
@@ -333,6 +426,7 @@ function scene(photos, total, { poses, points, error, whole }) {
   return {
     views,
     space,
+    floor,
     fit,
     upright,
     cameras: !standing ? [] : eyes.map(([x, y, z]) => ({ height: y, distance: Math.hypot(x, z) })),
@@ -340,6 +434,7 @@ function scene(photos, total, { poses, points, error, whole }) {
     report: {
       way: 'free',
       whole,
+      floor: floor !== undefined,
       error,
       fit,
       repaired,
@@ -348,6 +443,8 @@ function scene(photos, total, { poses, points, error, whole }) {
       dropped: photos.filter((p) => !placed.has(p.number)).map((p) => p.number),
       outlines: views.filter((v) => !v.carves).map((v) => v.number),
       unseen: unseen(eyes),
+      cut: views.filter((v) => [v.box.x0 < 2, v.box.y0 < 2, v.box.x1 > v.width - 3, v.box.y1 > v.height - 3].filter(Boolean).length > 1).length / views.length,
+      spread: spreadOf(views.filter((v) => v.carves).map((v) => v.eye)),
       upright,
       focal: views.map((v) => v.focal / Math.max(v.width, v.height)),
       cameras: views.map((v) => ({ number: v.number, eye: v.eye, R: v.R })),
@@ -356,9 +453,17 @@ function scene(photos, total, { poses, points, error, whole }) {
   };
 }
 
-// On a table all cameras look from about the same height: then the direction square
-// to their circle is exactly up. Otherwise the photos' own up has to do.
-function uprightOf(views, up) {
+// Hardly anyone tilts the phone sideways: up is square to the right edge of all
+// photos. If that says nothing, it is square to the circle of the cameras, or else
+// roughly between the photos' own up and the way back to the camera, as things on a
+// table are looked at from above.
+function uprightOf(views) {
+  const up = unit([0, 1, 2].map((k) => views.reduce((s, v) => s - v.R[3 + k] - v.R[6 + k], 0)));
+  const A = Array.from({ length: 9 }, (_, i) => views.reduce((s, v) => s + v.R[(i / 3) | 0] * v.R[i % 3], 0) / views.length - 0.1 * up[(i / 3) | 0] * up[i % 3]);
+  // The direction that A shrinks most, by repeated multiplication with 1 - A.
+  let level = up;
+  for (let k = 0; k < 200; k++) level = unit(minus(level.map((x) => 1.1 * x), times(A, level)));
+  if (dot(level, up) > 0.88) return level;
   const eyes = views.map((v) => times(flip(v.R), v.t).map((x) => -x));
   const centre = [0, 1, 2].map((k) => eyes.reduce((s, e) => s + e[k], 0) / eyes.length);
   const d = eyes.map((e) => minus(e, centre));
@@ -374,72 +479,6 @@ function uprightOf(views, up) {
   const spread = Math.sqrt(d.reduce((s, v) => s + dot(v, v), 0) / d.length);
   const off = Math.sqrt(d.reduce((s, v) => s + dot(v, normal) ** 2, 0) / d.length);
   return off < 0.12 * spread && dot(normal, up) > 0.6 ? normal : up;
-}
-
-// Finds photos whose outline is wrong (object cut off, something else recognised)
-// and leaves their outline out; the photo stays for the surface. Every point known
-// to lie on the object must be within the object's outline in all photos, even in
-// those that show it from behind.
-function judgeOutlines(views, points, space) {
-  const N = 40;
-  const q = [0, 0, 0];
-  const outside = (v, X, slack) => {
-    apply(v.P, X[0], X[1], X[2], q);
-    if (q[0] < 0 || q[1] < 0 || q[0] > v.width || q[1] > v.height) return !v.open;
-    return sample(v.sdf, v.width, v.height, q[0], q[1]) < -slack - v.tolerance;
-  };
-  for (const v of views) v.carves = true;
-  let least = 0.05;
-  if (points.length < 60) {
-    // Hardly any points: the space nearly all outlines agree on has to do.
-    least = 0.25;
-    const cell = (space.max[0] - space.min[0]) / N;
-    points = [];
-    for (let k = 0; k < N ** 3; k++) {
-      const X = [k % N, ((k / N) | 0) % N, (k / N / N) | 0].map((c, a) => space.min[a] + (c + 0.5) * cell);
-      let no = 0;
-      for (const v of views) if (outside(v, X, 0) && ++no > views.length * 0.12) break;
-      if (no <= views.length * 0.12) points.push(X);
-    }
-  }
-  const share = views.map((v) => points.reduce((s, X) => s + (outside(v, X, 2) ? 1 : 0), 0) / Math.max(1, points.length));
-  const usual = [...share].sort((a, b) => a - b)[share.length >> 1];
-  const good = share.map((s) => s <= Math.max(least, 2 * usual));
-  if (good.filter(Boolean).length >= Math.max(5, views.length * 0.4)) views.forEach((v, i) => (v.carves = good[i]));
-}
-
-// The independent test of the whole result: seen from every photo, the carved shape
-// must fill the object's outline and not stand out beyond it. Repeating patterns can lead to camera positions
-// that match all spots and are wrong all the same; then hardly anything of the
-// shape is left. Returns the mean overlap (1 = perfect).
-function coverage(views, { field, size, origin, step }) {
-  const [nx, ny] = size;
-  const solid = [];
-  for (let i = 0; i < field.length; i++) if (field[i] > 0.4) solid.push([i % nx, ((i / nx) | 0) % ny, (i / nx / ny) | 0].map((v, k) => origin[k] + v * step));
-  const q = [0, 0, 0];
-  let sum = 0;
-  for (const v of views) {
-    const cell = Math.max(2, 1.5 * step * v.zoom); // a little larger than a voxel appears
-    const w = Math.ceil(v.width / cell) + 1;
-    const filled = new Uint8Array(w * (Math.ceil(v.height / cell) + 1));
-    for (const X of solid) {
-      apply(v.P, X[0], X[1], X[2], q);
-      if (q[0] >= 0 && q[1] >= 0 && q[0] < v.width && q[1] < v.height) filled[Math.floor(q[1] / cell) * w + Math.floor(q[0] / cell)] = 1;
-    }
-    let all = 0;
-    let good = 0;
-    for (let y = 1; y < v.height; y += 3) {
-      for (let x = 1; x < v.width; x += 3) {
-        const shape = filled[Math.floor(y / cell) * w + Math.floor(x / cell)];
-        if (v.clear[y * v.width + x] > 0) {
-          all++;
-          good += shape;
-        } else if (shape && v.sdf[y * v.width + x] < -1.5 * cell) all++;
-      }
-    }
-    sum += good / Math.max(1, all);
-  }
-  return sum / views.length;
 }
 
 // Smallest box around the solid part of a grid, with a margin.
@@ -487,6 +526,13 @@ function neighboursOf(eyes) {
     const check = chosen.filter((j) => j !== i && angle(i, j) < 50).sort((p, q) => angle(i, p) - angle(i, q)).slice(0, 5);
     return { sides, check };
   });
+}
+
+// The largest angle between two directions the object was photographed from, degrees.
+function spreadOf(eyes) {
+  let most = 0;
+  for (const a of eyes) for (const b of eyes) most = Math.max(most, between(a, b));
+  return most / RAD;
 }
 
 // Share of the surroundings (0..1) from which no photo looks at the object, not

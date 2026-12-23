@@ -4,7 +4,7 @@
 // the object again in other photos; the object may be turned in the hand or walked
 // around, in any order. The turntable way needs no pattern on the object, but a
 // fixed phone and one full turn in order. What follows is the same for both.
-import { carve, flatten, hollow } from './carve.js';
+import { carve, closeBehind, cut, flatten, hollow } from './carve.js';
 import { deepen, measure } from './depth.js';
 import { makeCrew } from './crew.js';
 import { FITS, arrange, findSpots } from './sfm/arrange.js';
@@ -17,6 +17,8 @@ import { paint } from './texture.js';
 import { MISMATCH, joinRounds, readRound } from './turntable.js';
 
 // What other workers can do for this one, see crew.js.
+const NARROW = 50; // degrees; with less nothing can be said about the shape
+
 export const work = {
   measure,
   compare,
@@ -72,6 +74,13 @@ async function findCameras(rounds, options, progress, crew) {
     if (scene && scene.report.error < (rounds.every((r) => r.fixed) ? 1 : 0.5) && scene.report.second?.used !== false) return scene;
   }
   const { scene: free, clues } = await arrange(rounds, options, progress, crew);
+  if (free?.fit > 0.8 && free.report.spread < NARROW) {
+    problem = new Error(`Die Fotos zeigen den Gegenstand fast nur von einer Seite (ungefähr ${Math.round(free.report.spread / 5) * 5}° statt 360°). Geh einmal ganz um ihn herum, oder drehe ihn einmal ganz.`);
+    throw Object.assign(problem, { clues });
+  }
+  if (free?.report.cut > 0.6) {
+    throw Object.assign(new Error('Auf den meisten Fotos ist der Gegenstand angeschnitten, oder die App hält seine Unterlage für einen Teil von ihm. Geh etwas weiter weg, sodass rundherum Platz bleibt, und stelle ihn auf eine glatte Fläche.'), { clues });
+  }
   const share = free ? free.views.length / total : 0;
   if (share >= 0.8 && free.views.length >= 8 && free.fit > FITS) {
     // Beyond doubt, or without an alternative. Otherwise both ways have to compete.
@@ -90,6 +99,7 @@ function reason({ spots, linked, placed }, total) {
   if (total < 8) return 'Es sind zu wenige Fotos, auf denen der Gegenstand gut zu sehen ist. Nimm mindestens 20 auf.';
   if (spots < 150) return 'Der Gegenstand hat zu wenig Muster, oder die Fotos sind unscharf oder dunkel. Die App braucht viele markante Stellen, um die Fotos zusammenzusetzen. Nimm ihn „Auf einem Teller“ auf, oder stelle ihn auf eine bunte Zeitung und geh langsam darum herum.';
   if (linked < total * 0.6) return `Nur ${linked} von ${total} Fotos zeigen dieselben Stellen wie ein anderes Foto. Wahrscheinlich ging das Drehen zu schnell. Drehe langsamer, mach mehr Fotos und sorge für viel Licht.`;
+  if (placed >= total * 0.6) return `Die App weiß, von wo die Fotos aufgenommen sind, aber nicht sicher, welcher Gegenstand gemeint ist oder wo er aufhört. Es hilft, ihn frei hinzustellen, ganz ins Bild zu nehmen und in der Mitte zu halten. Du kannst ihn auch im Vorschaubild antippen.`;
   return `Nur ${placed} von ${total} Fotos ließen sich zu einem Gegenstand zusammensetzen. Es hilft, ihn langsam und in einem Zug zu drehen, die Finger nur am Rand zu halten und mehr Fotos zu machen.`;
 }
 
@@ -97,10 +107,11 @@ function reason({ spots, linked, placed }, total) {
 //   views: as for carve(), plus eye, tex and `clear` (outline without hands);
 //   `carves: false` = only for the surface
 //   cameras: [{ height, distance }] from which the flat ends are judged
-async function build({ views, space, cameras, upright, neighbours, report }, options, progress, crew) {
+async function build({ views, space, floor, cameras, upright, neighbours, report }, options, progress, crew) {
   const grid = carve(views.filter((v) => v.carves !== false), space, options.resolution, (f) => progress('shape', f));
+  cut(grid, floor);
   const flat = upright && cameras.length;
-  if (flat && options.flatBottom) flatten(grid, cameras, false);
+  if (flat && options.flatBottom && floor === undefined) flatten(grid, cameras, false);
   if (flat && (options.flatTop || options.hollow)) flatten(grid, cameras, true);
   const whole = upright && options.hollow ? { ...grid, field: Float32Array.from(grid.field) } : null;
   if (options.deepen) {
@@ -111,13 +122,27 @@ async function build({ views, space, cameras, upright, neighbours, report }, opt
     hollow(whole, options.hollow);
     whole.field.forEach((v, i) => (grid.field[i] = Math.min(grid.field[i], v)));
   }
+  if (report.way === 'free') closeBehind(grid, views);
   progress('surface', 0);
   const shape = toMesh(grid);
   if (!shape.indices.length) throw new Error(MISMATCH);
   const model = paint(shape, views, grid, (f) => progress('surface', 0.1 + 0.9 * f));
+  if (report.way === 'free') face(model, views.filter((v) => v.carves !== false).map((v) => v.eye));
   centre(model);
   model.report = report;
   return model;
+}
+
+// Turns the model so that the side most photos show is seen first.
+function face({ positions, normals }, eyes) {
+  const flat = eyes.map(([x, , z]) => [x, z].map((v) => v / Math.max(1e-9, Math.hypot(x, z))));
+  let [x, z] = [0, 1].map((k) => flat.reduce((sum, e) => sum + e[k], 0) / flat.length);
+  if (Math.hypot(x, z) < 0.15) [x, z] = flat[0]; // from all around: as in the first photo
+  const length = Math.hypot(x, z);
+  const [s, c] = [x / length, z / length];
+  for (const list of [positions, normals]) {
+    for (let i = 0; i < list.length; i += 3) [list[i], list[i + 2]] = [c * list[i] - s * list[i + 2], s * list[i] + c * list[i + 2]];
+  }
 }
 
 // A handy size and place: longest side 1, around the origin.

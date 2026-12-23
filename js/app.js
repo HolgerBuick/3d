@@ -5,7 +5,7 @@ import { picturesOf, watchForPictures } from './frames.js';
 import { createViewer } from './viewer.js';
 import { demoPhotos } from './demo.js';
 import { toGlb } from './glb.js';
-import { recognise, warmUp, releaseRecogniser } from './recognise.js';
+import { lookAgain, recognise, warmUp, releaseRecogniser } from './recognise.js';
 import { watchForStillness, beep } from './capture.js';
 import * as making from './making.js';
 import { overview } from './report.js';
@@ -686,7 +686,7 @@ let halt = null; // stops the calculation
 
 class Stopped extends Error {}
 
-function compute(input, options) {
+function compute(input, options, answer) {
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
     const finish = (action, value) => {
@@ -696,7 +696,8 @@ function compute(input, options) {
     halt = () => finish(reject, new Stopped());
     worker.onerror = (event) => finish(reject, new Error(broken(event.message)));
     worker.onmessage = ({ data }) => {
-      if (data.step) making.tell(data.step, data.part);
+      if (data.question) answer(data.question).then((found) => worker.postMessage({ answer: found }), (error) => worker.postMessage({ failed: error.message }));
+      else if (data.step) making.tell(data.step, data.part);
       else if (data.model) finish(resolve, data.model);
       else finish(reject, Object.assign(new Error(data.own ? data.error : broken(data.error)), { clues: data.clues }));
     };
@@ -770,6 +771,7 @@ async function build(count) {
     const input = [];
     let clipped = 0;
     let number = 0;
+    const photoOf = new Map();
     const total = chosen.reduce((sum, r) => sum + r.photos.length, 0);
     // Every new attempt gets by with less memory.
     const sharpness = [1, 0.5, 0.3][count - 1];
@@ -782,6 +784,7 @@ async function build(count) {
       });
       for (const [i, photo] of r.photos.entries()) {
         number++;
+        photoOf.set(number, photo);
         const m = masks[i];
         const box = boundingBox(m, photo.width, photo.height);
         if (!box && r.kind !== 'plate') continue; // probably a photo of something else
@@ -810,6 +813,7 @@ async function build(count) {
     if (stopped) throw new Stopped();
     making.expect([...waysFor(input), ...ending]);
     const model = await compute(input, {
+      again: chosen.every((r) => smart(r) && r.kind !== 'plate'),
       helpers: [4, 2, 1][count - 1],
       direction: Number($('direction').value),
       flatBottom: $('flatBottom').checked,
@@ -817,7 +821,14 @@ async function build(count) {
       hollow: Number($('hollow').value),
       deepen: $('deepen').checked,
       resolution: Math.min(Number($('resolution').value), [Infinity, 120, 100][count - 1]),
+    }, async ({ number: n, points, box }) => {
+      // The cameras are known by now, and with them where the object is.
+      const photo = photoOf.get(n);
+      if (box) return cutOut(photo, box, Math.round(0.25 * Math.max(box.x1 - box.x0, box.y1 - box.y0)), sharpness * Math.min(1.6e6, 5e7 / total));
+      const looks = await lookAgain(photo, points);
+      return looks.map((sure) => outline(sure, photo.rgba, photo.width, photo.height, Number($('sensitivity').value)));
     });
+    await releaseRecogniser();
     making.tell('save', 0);
     const { atlas, report } = model;
     const canvas = document.createElement('canvas');

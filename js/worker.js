@@ -16,7 +16,24 @@ function gently(send) {
 
 // Either a whole model ({ rounds, options }) or part of the work for another
 // worker ({ name, job, shared }).
-self.onmessage = async ({ data: { name, job, shared, rounds, options } }) => {
+// Questions to the page, which has the photos and the recognition.
+const waiting = [];
+const ask = (question) => new Promise((resolve, reject) => {
+  waiting.push({ resolve, reject });
+  self.postMessage({ question });
+});
+const again = {
+  look: (number, points) => ask({ number, points }),
+  crop: (number, box) => ask({ number, box }),
+};
+
+self.onmessage = async ({ data: { name, job, shared, rounds, options, answer, failed } }) => {
+  if (answer || failed) {
+    const { resolve, reject } = waiting.shift();
+    if (failed) reject(new Error(failed));
+    else resolve(answer);
+    return;
+  }
   let crew = null;
   try {
     if (name) {
@@ -26,7 +43,7 @@ self.onmessage = async ({ data: { name, job, shared, rounds, options } }) => {
     }
     const spawn = self.Worker && (() => new Worker(new URL('./worker.js', import.meta.url), { type: 'module' }));
     crew = makeCrew(work, spawn, options.helpers);
-    const model = await reconstruct(rounds, options, (step, part) => self.postMessage({ step, part }), crew);
+    const model = await reconstruct(rounds, options.again ? { ...options, again } : options, (step, part) => self.postMessage({ step, part }), crew);
     self.postMessage({ model }, [
       model.positions.buffer, model.normals.buffer, model.uvs.buffer, model.indices.buffer, model.atlas.rgba.buffer,
     ]);

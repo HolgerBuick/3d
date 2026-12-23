@@ -48,6 +48,12 @@ export async function recognise({ rgba, width, height }, point, hands) {
   return here.look(photo, point, hands);
 }
 
+// One plain look at each of several points; returns as many lists of certainties.
+export async function lookAgain({ rgba, width, height }, points) {
+  const photo = { rgba, width, height };
+  return unable ? here.glances(photo, points) : ask({ photo, points });
+}
+
 // Loads everything ahead of the first photo.
 export function warmUp() {
   if (!unable) ask({}).catch(() => {}); // recognise() deals with problems

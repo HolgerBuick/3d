@@ -86,7 +86,7 @@ Plain JavaScript without a build step. Serve the folder with any web server, e.g
 | `js/live.js`, `js/sfm/live.js` | While pictures are taken: do they fit together, is there enough pattern |
 | `js/report.js` | One picture of all photos and what was recognised, to find out what went wrong |
 | `js/reconstruct.js`, `js/worker.js`, `js/crew.js` | The way from photos to model; spreading the work over processor cores |
-| `js/sfm/` | Free photos: structure from motion (`features` SIFT, `match`, `pose` minimal solvers, `mapper` incremental mapping, `adjust` bundle adjustment, `arrange` puts it together) |
+| `js/sfm/` | Free photos: structure from motion (`features` SIFT, `match`, `pose` minimal solvers, `mapper` incremental mapping, `adjust` bundle adjustment, `outlines` has wrongly recognised photos looked at again once the cameras are known, `ground` finds the table, `arrange` puts it together) |
 | `js/turntable.js` | Photos on a plate: camera positions from outlines alone |
 | `js/calibrate.js` | Finds camera tilt, axis and turning angles from the outlines |
 | `js/pattern.js` | Refines the angles by following the surface pattern |
@@ -97,6 +97,10 @@ Plain JavaScript without a build step. Serve the folder with any web server, e.g
 | `js/viewer.js`, `js/glb.js`, `js/store.js` | 3D view, `.glb` export, saved models and work in progress |
 | `js/install.js`, `sw.js`, `manifest.webmanifest` | Installing, sharing, offline use |
 | `js/demo.js` | Draws the example photos |
+
+Besides the automatic tests, the app was tried on real phone videos with measured
+camera positions from Google's [Objectron](https://github.com/google-research-datasets/Objectron)
+collection. They are not part of this repository.
 
 When adding a file, also list it in `sw.js` and raise the cache number there.
 

@@ -47,19 +47,28 @@ export async function releaseRecogniser() {
   for (const e of old) await e?.then((it) => it.close()).catch(() => {});
 }
 
+function once(segmenter, image, [x, y]) {
+  const result = segmenter.segment(image, { keypoint: { x, y } });
+  try {
+    return Uint8Array.from(result.confidenceMasks[0].getAsFloat32Array(), (v) => Math.max(0, Math.min(255, Math.round(v * 255))));
+  } finally {
+    result.close?.();
+  }
+}
+
+// One plain look at each of several points; whoever asks picks the best.
+export async function glances({ rgba, width, height }, points) {
+  const segmenter = await loadRecogniser();
+  const image = new ImageData(new Uint8ClampedArray(rgba), width, height);
+  return points.map((at) => once(segmenter, image, at));
+}
+
 // How surely each pixel belongs to the thing at `point` (0..1 of width and
 // height): 0 = not at all, 255 = certainly.
 export async function recognise({ rgba, width, height }, point) {
   const segmenter = await loadRecogniser();
   const image = new ImageData(new Uint8ClampedArray(rgba), width, height);
-  const glance = ([x, y]) => {
-    const result = segmenter.segment(image, { keypoint: { x, y } });
-    try {
-      return Uint8Array.from(result.confidenceMasks[0].getAsFloat32Array(), (v) => Math.max(0, Math.min(255, Math.round(v * 255))));
-    } finally {
-      result.close?.();
-    }
-  };
+  const glance = (at) => once(segmenter, image, at);
   const first = glance(point);
   // Large areas of doubt: look again from other places, one of them in the
   // doubtful area itself. What two looks agree on counts.

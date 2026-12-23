@@ -10,6 +10,8 @@ import { cross, flip, invertSymmetric, minus, product, rotation, times, unit } f
 const ONE = [1, 0, 0, 0, 1, 0, 0, 0, 1];
 const PER_PHOTO = 700; // connected spots used
 const PATIENCE = 25000; // ms; then what has been found has to do
+let deadline = Infinity; // no more searching after this moment
+const ENOUGH = 150; // points per photo that fix the cameras well
 const LEAST_ANGLE = 1.5 * (Math.PI / 180); // below this, distances are guesswork
 
 // Spots connected by matches, over all photos: [[photo, spot]]. One wrong match is
@@ -178,7 +180,14 @@ class Mapper {
   settle(rounds) {
     const placed = this.placed;
     const number = new Map(placed.map((k, c) => [k, c]));
-    const known = this.points.flatMap((X, t) => (X ? [t] : []));
+    const all = this.points.flatMap((X, t) => (X ? [t] : []));
+    // The points most photos see fix the cameras; the others then follow from them.
+    const count = new Map(placed.map((k) => [k, 0]));
+    const known = [...all].sort((a, b) => this.used[b].length - this.used[a].length || a - b).filter((t) => {
+      const wanted = this.used[t].some(([k]) => count.get(k) < ENOUGH);
+      if (wanted) for (const [k] of this.used[t]) count.set(k, count.get(k) + 1);
+      return wanted;
+    });
     const cameras = placed.map((k) => ({ ...this.poses[k], lens: this.lensOf[k] }));
     const points = known.map((t) => this.points[t]);
     const seen = known.flatMap((t, point) =>
@@ -193,11 +202,14 @@ class Mapper {
     adjust({ cameras, lenses, points, seen }, { rounds, soft: this.limit / 2, enough: rounds > 20 ? 1e-5 : 5e-4 });
     this.lenses.forEach((l, i) => (l.focal = lenses[i].focal));
     placed.forEach((k, c) => (this.poses[k] = { R: cameras[c].R, t: cameras[c].t }));
-    known.forEach((t, p) => {
-      this.points[t] = points[p];
-      this.used[t] = this.used[t].filter(([k, i]) => this.miss(k, i, points[p]) < this.limit);
+    known.forEach((t, p) => (this.points[t] = points[p]));
+    const done = new Set(known);
+    for (const t of all) {
+      if (!done.has(t)) this.points[t] = this.locate(this.used[t]);
+      if (!this.points[t]) continue;
+      this.used[t] = this.used[t].filter(([k, i]) => this.miss(k, i, this.points[t]) < this.limit);
       if (this.used[t].length < 2) this.points[t] = null;
-    });
+    }
     // A photo hardly any point agrees with was placed wrongly.
     const support = this.photos.map(() => 0);
     this.points.forEach((X, t) => X && this.used[t].forEach(([k]) => support[k]++));
@@ -311,7 +323,7 @@ class Mapper {
   grow(tell, quick, again = true) {
     const tried = new Map();
     let settledAt = 2;
-    for (;;) {
+    while (performance.now() < deadline) {
       const options = this.next(tried);
       const added = options.find((o) => {
         if (this.place(o)) return true;
@@ -477,7 +489,7 @@ function attempt(photos, matches, limit, quick, hasty, tell) {
   // Parts that do not reach each other photo by photo are laid together as a whole.
   const parts = [];
   const start = performance.now();
-  const late = () => parts.length && performance.now() - start > PATIENCE;
+  const late = () => parts.length && (performance.now() - start > PATIENCE || performance.now() > deadline);
   const refused = new Map(); // part: how large the main one was when they did not fit
   const enough = () => parts.length && parts[0].placed.length >= photos.length * 0.85;
   const add = (mapper) => {
@@ -532,6 +544,7 @@ function surprise(photos, { poses }) {
 // zoom: factor for the assumed focal lengths; quick: only a first impression. Returns { poses: [{ R, t, focal } or null], points: [{ X, seen }], placed, error,
 // agreement } or null.
 export function map({ photos, matches, limit, zoom = 1, quick = false }, tell = () => {}) {
+  deadline = performance.now() + 2 * PATIENCE;
   let best = null;
   let assumed = photos.map((p) => ({ ...p, focal: p.focal * zoom }));
   for (let round = 0; round < 3; round++) {
@@ -539,7 +552,7 @@ export function map({ photos, matches, limit, zoom = 1, quick = false }, tell = 
     if (quick) return found && { ...found, zoom };
     if (found && (!best || found.agreement > best.agreement)) best = found;
     // If the focal length turned out quite different, the start was shaky.
-    if (!found || !surprise(assumed, found)) break;
+    if (!found || performance.now() > deadline - PATIENCE || !surprise(assumed, found)) break;
     const k = found.poses.findIndex(Boolean);
     assumed = assumed.map((p, i) => ({ ...p, focal: found.poses[i]?.focal ?? (p.focal * found.poses[k].focal) / assumed[k].focal }));
   }

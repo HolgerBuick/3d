@@ -62,7 +62,10 @@ zu einer anderen App beendet, macht sie beim nächsten Öffnen dort weiter.
   Bei „Innen hohl“ ist die Wandstärke geschätzt, nicht gemessen.
 - Einfarbige Dinge ohne Muster gelingen in der Hand nicht. Entweder auf dem Teller
   aufnehmen, oder auf eine Zeitung stellen und darum herumgehen.
-- Glas und Spiegelndes gelingen schlecht.
+- Glas und Glänzendes gelingt, wenn es rund ist (Gläser, Flaschen, Dosen, Schüsseln) und
+  auf etwas Gemustertem steht. Die App erkennt die runde Form an den Umrissen und
+  verlässt sich nicht auf die Spiegelungen. Unter dem fertigen Modell lässt sich
+  „Glas“ (durchsichtig) oder „Glänzend“ einstellen. Spiegel und eckiges Glas gelingen schlecht.
 - Steht der Gegenstand auf einer bunten Unterlage, kann ein andersfarbiges Teil wie ein
   Henkel fehlen, wenn die Erkennung es auf vielen Fotos übersieht.
 - Was auf keinem Foto zu sehen ist, wird geraten und bleibt einfarbig.
@@ -93,6 +96,7 @@ Plain JavaScript without a build step. Serve the folder with any web server, e.g
 | `js/align.js` | Fits the second round of photos to the first |
 | `js/carve.js`, `js/mesh.js` | Carves the shape, builds the mesh |
 | `js/depth.js` | Measures hollows by comparing neighbouring photos |
+| `js/round.js` | Glasses, bottles, tins: a round body from outlines alone, its handle, whether it is glass |
 | `js/texture.js` | Covers the mesh with the photos |
 | `js/viewer.js`, `js/glb.js`, `js/store.js` | 3D view, `.glb` export, saved models and work in progress |
 | `js/install.js`, `sw.js`, `manifest.webmanifest` | Installing, sharing, offline use |
@@ -105,7 +109,7 @@ collection. They are not part of this repository.
 When adding a file, also list it in `sw.js` and raise the cache number there.
 
 Test (needs Playwright with Chromium): `node test/e2e.mjs`.
-Free photos: `node test/free.mjs [picture.png] [plain | number of motifs]` (fewer motifs are harder). What people see meanwhile: `node test/making.mjs`. Automatic pictures and video: `node test/film.mjs camera|file` (`camera picture.png poor`: is there a warning in time?). A sliding plate: `node test/slip.mjs`. Hollows (Node only): `node test/depth.mjs`. Being closed midway: `node test/resume.mjs`. Bad input (Node only): `node test/robust.mjs`
+Free photos: `node test/free.mjs [picture.png] [plain | number of motifs]` (fewer motifs are harder). What people see meanwhile: `node test/making.mjs`. Automatic pictures and video: `node test/film.mjs camera|file` (`camera picture.png poor`: is there a warning in time?). A sliding plate: `node test/slip.mjs`. Hollows (Node only): `node test/depth.mjs`. Being closed midway: `node test/resume.mjs`. Round, shiny and clear things (Node only): `node test/round.mjs`. Bad input (Node only): `node test/robust.mjs`
 
 [three.js](https://threejs.org) is included in `vendor/` under the MIT licence,
 [MediaPipe](https://github.com/google-ai-edge/mediapipe) Tasks Vision 0.10.14 with its

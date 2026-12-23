@@ -33,6 +33,7 @@ async function run(store, mode, action) {
 
 // entry: { name, date, thumb, glb }
 export const saveModel = (entry) => run('models', 'readwrite', (s) => s.add(entry));
+export const changeModel = (entry) => run('models', 'readwrite', (s) => s.put(entry));
 export const listModels = () => run('models', 'readonly', (s) => s.getAll());
 export const deleteModel = (id) => run('models', 'readwrite', (s) => s.delete(id));
 

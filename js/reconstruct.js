@@ -4,6 +4,7 @@
 // the object again in other photos; the object may be turned in the hand or walked
 // around, in any order. The turntable way needs no pattern on the object, but a
 // fixed phone and one full turn in order. What follows is the same for both.
+import { clearness, empty, openness, rimmed, shape as shapeRound } from './round.js';
 import { carve, closeBehind, cut, flatten, hollow } from './carve.js';
 import { deepen, measure } from './depth.js';
 import { makeCrew } from './crew.js';
@@ -107,7 +108,8 @@ function reason({ spots, linked, placed }, total) {
 //   views: as for carve(), plus eye, tex and `clear` (outline without hands);
 //   `carves: false` = only for the surface
 //   cameras: [{ height, distance }] from which the flat ends are judged
-async function build({ views, space, floor, cameras, upright, neighbours, report }, options, progress, crew) {
+async function build({ views, space, floor, body, cameras, upright, neighbours, report }, options, progress, crew) {
+  if (body) return round({ views, space, body, neighbours, report }, options, progress, crew);
   const grid = carve(views.filter((v) => v.carves !== false), space, options.resolution, (f) => progress('shape', f));
   cut(grid, floor);
   const flat = upright && cameras.length;
@@ -128,6 +130,40 @@ async function build({ views, space, floor, cameras, upright, neighbours, report
   if (!shape.indices.length) throw new Error(MISMATCH);
   const model = paint(shape, views, grid, (f) => progress('surface', 0.1 + 0.9 * f));
   if (report.way === 'free') face(model, views.filter((v) => v.carves !== false).map((v) => v.eye));
+  centre(model);
+  model.report = report;
+  return model;
+}
+
+// A round body, see round.js. Reflections do not matter here: comparing photos is only
+// asked whether the inside is empty.
+export async function round({ views, space, body, neighbours, report }, options, progress, crew) {
+  const { min, max } = space;
+  const step = Math.max(...[0, 1, 2].map((k) => max[k] - min[k])) / options.resolution;
+  const size = [0, 1, 2].map((k) => Math.ceil((max[k] - min[k]) / step) + 5);
+  const grid = { field: new Float32Array(size[0] * size[1] * size[2]), size, origin: min.map((m) => m - 2 * step), step };
+  report.handle = shapeRound(body, grid, views).handle;
+  report.clear = clearness(body, views);
+  progress('shape', 1);
+  let open = 0;
+  if (options.deepen) {
+    progress('depth', 0);
+    const trial = { ...grid, field: Float32Array.from(grid.field) };
+    await deepen(views, neighbours, trial, crew, (f) => progress('depth', f));
+    open = openness(body, trial);
+  }
+  report.open = open;
+  // Glass is no help when looking for its inside; a wide top is telling enough.
+  report.glass = report.clear > 0.35;
+  const most = Math.max(...body.radii);
+  if (body.radii.at(-4) > 0.5 * most && (open > 0.3 || report.glass)) {
+    body = rimmed(body);
+    report.handle = shapeRound(body, grid, views).handle;
+    empty(body, grid);
+  }
+  progress('surface', 0);
+  const model = paint(toMesh(grid), views, grid, (f) => progress('surface', 0.1 + 0.9 * f), body);
+  face(model, views.map((v) => v.eye));
   centre(model);
   model.report = report;
   return model;

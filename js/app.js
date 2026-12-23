@@ -4,16 +4,15 @@ import { cutOut, develop, encode, load, redevelop, shrink } from './photos.js';
 import { picturesOf, watchForPictures } from './frames.js';
 import { createViewer } from './viewer.js';
 import { demoPhotos } from './demo.js';
-import { toGlb } from './glb.js';
+import { lookOf, toGlb, withLook } from './glb.js';
 import { lookAgain, recognise, warmUp, releaseRecogniser } from './recognise.js';
 import { watchForStillness, beep } from './capture.js';
 import * as making from './making.js';
 import { overview } from './report.js';
 import { watchLinks } from './live.js';
 import { waysFor } from './steps.js';
-import {
-  saveModel, listModels, deleteModel, savePhoto, readPhoto, listPhotoIds, deletePhoto, saveWork, readWork,
-} from './store.js';
+import { changeModel,
+  saveModel, listModels, deleteModel, savePhoto, readPhoto, listPhotoIds, deletePhoto, saveWork, readWork, } from './store.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -721,8 +720,9 @@ function describe(report, clipped) {
   return report.way === 'free' ? describeFree(report) : describePlate(report, clipped);
 }
 
-function describeFree({ fit, placed, total, dropped, outlines: poor, unseen }) {
+function describeFree({ fit, placed, total, dropped, outlines: poor, unseen, round, glass }) {
   const notes = [placed >= total * 0.8 && fit > 0.85 && unseen < 0.5 ? `✓ ${placed} von ${total} Fotos passen zusammen.` : `${placed} von ${total} Fotos ließen sich zuordnen. Mehr Fotos in kleineren Schritten helfen.`];
+  if (round) notes.push(glass ? 'Durchsichtiges Glas erkannt. Unten kannst du die Oberfläche ändern.' : 'Runde Form erkannt. Glänzt es oder ist es aus Glas? Dann stelle das unten ein.');
   if (fit <= 0.85) notes.push('Form und Fotos passen nur ungefähr zusammen.');
   if (dropped.length) notes.push(`Nicht benutzt: Foto ${dropped.join(', ')}.`);
   if (poor.length) notes.push(`Umriss nicht benutzt, weil unpassend: Foto ${poor.join(', ')}.`);
@@ -836,7 +836,7 @@ async function build(count) {
     canvas.height = atlas.height;
     canvas.getContext('2d').putImageData(new ImageData(atlas.rgba, atlas.width, atlas.height), 0, 0);
     const picture = new Uint8Array(await (await encode(canvas, 0.9)).arrayBuffer());
-    await showModel(toGlb(model, picture));
+    await showModel(toGlb(model, picture, report.glass ? 'glass' : 'photo'));
     const text = describe(report, clipped);
     $('report').textContent = text;
     $('report').dataset.report = JSON.stringify(report);
@@ -898,7 +898,9 @@ $('check').onclick = () => shareOverview($('check'));
 
 // ---------- Models ----------
 
-async function showModel(bytes) {
+let shown = null; // the entry of the shown model among the saved ones
+
+async function showModel(bytes, entry = null) {
   const wasHidden = $('result').hidden;
   $('result').hidden = false;
   try {
@@ -909,13 +911,40 @@ async function showModel(bytes) {
     throw error;
   }
   glb = bytes;
+  shown = entry;
+  showLook();
   $('report').textContent = '';
   $('result').scrollIntoView({ behavior: 'smooth' });
 }
 
+// Glass and metal are more than a photo can show: let people choose.
+function showLook() {
+  const look = lookOf(glb);
+  $('look').hidden = !look;
+  for (const b of $('look').children) b.setAttribute('aria-pressed', b.dataset.look === look);
+}
+
+$('look').onclick = async ({ target }) => {
+  const { look } = target.dataset;
+  if (!look || look === lookOf(glb)) return;
+  try {
+    const bytes = withLook(glb, look);
+    await viewer.show(bytes, true);
+    glb = bytes;
+    showLook();
+    if (!shown) return;
+    Object.assign(shown, { glb, thumb: viewer.snapshot() });
+    await changeModel(shown);
+    await listAll();
+  } catch (error) {
+    fail(error);
+  }
+};
+
 async function keep() {
   try {
-    await saveModel({ date: Date.now(), thumb: viewer.snapshot(), glb });
+    const entry = { date: Date.now(), thumb: viewer.snapshot(), glb };
+    shown = { ...entry, id: await saveModel(entry) };
     navigator.storage?.persist?.();
   } catch (error) {
     console.warn(error);
@@ -944,7 +973,7 @@ async function listAll() {
       img.alt = '3D-Modell';
       label.textContent = new Date(entry.date).toLocaleString('de', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
       show.append(img, label);
-      show.onclick = () => showModel(entry.glb).catch(fail);
+      show.onclick = () => showModel(entry.glb, entry).catch(fail);
       remove.className = 'delete';
       remove.textContent = 'Löschen';
       remove.onclick = async () => {

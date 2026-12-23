@@ -6,6 +6,7 @@ import { apply } from '../geometry.js';
 import { detect, digest } from './features.js';
 import { candidates } from './match.js';
 import { between } from './pose.js';
+import { isRound, turnedBody } from '../round.js';
 import { repair } from './repair.js';
 import { coverage, focus, judgeOutlines, refocus, solidOf, vote } from './outlines.js';
 import { around as aroundIt, ground, offTable } from './ground.js';
@@ -399,6 +400,9 @@ function scene(photos, total, { points, error, whole, standing: still }, { views
     }
     return yes > 0.6 * seen.length ? [Y] : [];
   });
+  // Something round? Then its outlines alone tell all, even if many are wrong.
+  let body = upright ? turnedBody(views, ball.max[0]) : null;
+  if (body && !isRound(body, views.length, spreadOf(views.map((v) => v.eye)))) body = null;
   judgeOutlines(views, onObject, ball);
   const rough = carve(views.filter((v) => v.carves), ball, 64, () => {});
   if (floor !== undefined) {
@@ -410,12 +414,12 @@ function scene(photos, total, { points, error, whole, standing: still }, { views
     if (coverage(carving, above) > full - 0.03) rough.field = above.field;
     else floor = undefined;
   }
-  const space = extent(rough);
+  const space = body ? around(body, ball) : extent(rough);
   if (!space) return null;
   // Outlines that had to be left out for not fitting count against it as well; a few
   // are normal, recognition is not always right.
   const strange = views.filter((v) => !v.carves).length / views.length;
-  const fit = coverage(views.filter((v) => v.carves), rough) * (1 - Math.max(0, strange - (still ? 0.4 : 0.15)));
+  const fit = body ? median(body.shadows.map((s) => s.share)) : coverage(views.filter((v) => v.carves), rough) * (1 - Math.max(0, strange - (still ? 0.4 : 0.15)));
 
   const placed = new Set(views.map((v) => v.number));
   const eyes = views.map((v) => v.eye);
@@ -426,7 +430,8 @@ function scene(photos, total, { points, error, whole, standing: still }, { views
   return {
     views,
     space,
-    floor,
+    floor: body ? undefined : floor,
+    body,
     fit,
     upright,
     cameras: !standing ? [] : eyes.map(([x, y, z]) => ({ height: y, distance: Math.hypot(x, z) })),
@@ -434,6 +439,7 @@ function scene(photos, total, { points, error, whole, standing: still }, { views
     report: {
       way: 'free',
       whole,
+      round: !!body,
       floor: floor !== undefined,
       error,
       fit,
@@ -441,10 +447,10 @@ function scene(photos, total, { points, error, whole, standing: still }, { views
       placed: views.length,
       total,
       dropped: photos.filter((p) => !placed.has(p.number)).map((p) => p.number),
-      outlines: views.filter((v) => !v.carves).map((v) => v.number),
+      outlines: body ? [] : views.filter((v) => !v.carves).map((v) => v.number),
       unseen: unseen(eyes),
       cut: views.filter((v) => [v.box.x0 < 2, v.box.y0 < 2, v.box.x1 > v.width - 3, v.box.y1 > v.height - 3].filter(Boolean).length > 1).length / views.length,
-      spread: spreadOf(views.filter((v) => v.carves).map((v) => v.eye)),
+      spread: spreadOf(views.filter((v) => v.carves || body).map((v) => v.eye)),
       upright,
       focal: views.map((v) => v.focal / Math.max(v.width, v.height)),
       cameras: views.map((v) => ({ number: v.number, eye: v.eye, R: v.R })),
@@ -481,6 +487,17 @@ function uprightOf(views) {
   return off < 0.12 * spread && dot(normal, up) > 0.6 ? normal : up;
 }
 
+// Room for a round body and a handle on any side of it.
+export function around({ axis, heights, radii }, ball) {
+  const most = Math.max(...radii) * 1.75;
+  const [low, high] = [heights[0], heights.at(-1)];
+  const margin = 0.04 * (high - low) + 0.1 * most * Math.hypot(axis.a, axis.b);
+  const at = (key, tilt) => [low, high].map((y) => axis[key] + axis[tilt] * y);
+  const [x, z] = [at('x', 'a'), at('z', 'b')];
+  const limit = ball.max[0] * 1.5;
+  return { min: [Math.min(...x) - most, low - margin, Math.min(...z) - most].map((v) => Math.max(-limit, v)), max: [Math.max(...x) + most, high + margin, Math.max(...z) + most].map((v) => Math.min(limit, v)) };
+}
+
 // Smallest box around the solid part of a grid, with a margin.
 function extent({ field, size, origin, step }) {
   const lo = [Infinity, Infinity, Infinity];
@@ -497,7 +514,7 @@ function extent({ field, size, origin, step }) {
 }
 
 // For depth.js: photos from a little to one side and to the other.
-function neighboursOf(eyes) {
+export function neighboursOf(eyes) {
   const directions = eyes.map(unit);
   const angle = (i, j) => Math.acos(Math.max(-1, Math.min(1, dot(directions[i], directions[j])))) / RAD;
   // Of many photos, a well spread selection is enough.

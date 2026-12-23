@@ -3,6 +3,7 @@
 // all patches are packed into one picture (the "atlas").
 import { apply } from './geometry.js';
 import { sample } from './calibrate.js';
+import { placeOn } from './round.js';
 
 const ATLAS_WIDTH = 2048;
 const ATLAS_MAX_HEIGHT = 4096;
@@ -25,7 +26,10 @@ function readPhoto(tex, u, v, out) {
   return out;
 }
 
-export function paint({ positions, normals, indices }, views, grid, tell = () => {}) {
+// body: a round body, see round.js, or null.
+export function paint({ positions, normals, indices }, views, grid, tell = () => {}, body = null) {
+  const loyal = body ? 0.35 : 0.14; // how much a photo is preferred that a neighbour uses
+  const limit = body ? 110 : 50; // how far brightness may be matched
   const { field, size, origin, step } = grid;
   const [nx, ny, nz] = size;
   const V = views.length;
@@ -118,7 +122,7 @@ export function paint({ positions, normals, indices }, views, grid, tell = () =>
   }
   score.set(clear);
   for (let t = 0; t < T; t++) {
-    let best = 0.03; // anything below shows it too poorly
+    let best = body ? 0.28 : 0.03; // anything below shows it too poorly
     for (let i = 0; i < V; i++) {
       if (score[t * V + i] > best) {
         best = score[t * V + i];
@@ -133,14 +137,14 @@ export function paint({ positions, normals, indices }, views, grid, tell = () =>
       if (label[t] < 0) continue;
       const value = (l) => {
         let v = score[t * V + l];
-        for (let k = 0; k < 3; k++) if (neighbour[t * 3 + k] >= 0 && label[neighbour[t * 3 + k]] === l) v += 0.14;
+        for (let k = 0; k < 3; k++) if (neighbour[t * 3 + k] >= 0 && label[neighbour[t * 3 + k]] === l) v += loyal;
         return v;
       };
       let best = label[t];
       let most = value(best);
       for (let k = 0; k < 3; k++) {
         const l = neighbour[t * 3 + k] >= 0 ? label[neighbour[t * 3 + k]] : -1;
-        if (l < 0 || l === best || !score[t * V + l]) continue;
+        if (l < 0 || l === best || !(score[t * V + l] > (body ? 0.2 : 0))) continue;
         const v = value(l);
         if (v > most) {
           most = v;
@@ -179,6 +183,7 @@ export function paint({ positions, normals, indices }, views, grid, tell = () =>
   // Average colour of each vertex over all photos that see it: the common
   // brightness to which the patches are matched, so that seams disappear.
   const sums = new Float32Array(N * 4);
+  const squares = new Float32Array(N);
   const rgb = [0, 0, 0];
   const at = (vertex, view) => {
     apply(views[view].P, positions[vertex * 3], positions[vertex * 3 + 1], positions[vertex * 3 + 2], q);
@@ -189,15 +194,84 @@ export function paint({ positions, normals, indices }, views, grid, tell = () =>
     if (label[t] < 0) continue;
     for (let i = 0; i < V; i++) {
       const w = score[t * V + i] ** 4;
-      if (w < 0.03) continue;
+      if (w < (body ? 0.0015 : 0.03)) continue;
       for (let c = 0; c < 3; c++) {
         const v = indices[t * 3 + c];
         at(v, i);
         readPhoto(views[i].tex, q[0], q[1], rgb);
-        for (let k = 0; k < 3; k++) sums[v * 4 + k] += w * rgb[k];
+        for (let k = 0; k < 3; k++) {
+          sums[v * 4 + k] += w * rgb[k];
+          squares[v] += (w * rgb[k] * rgb[k]) / 3;
+        }
         sums[v * 4 + 3] += w;
       }
     }
+  }
+
+  // What a photo shows on a print is there in all photos; what shines or is seen through
+  // clear glass changes. 1 = always the same.
+  const steady = new Float32Array(N).fill(-1);
+  for (let v = 0; v < N; v++) {
+    const w = sums[v * 4 + 3];
+    if (!w) continue;
+    const mean = [0, 1, 2].reduce((s, k) => s + (sums[v * 4 + k] / w) ** 2, 0) / 3;
+    steady[v] = Math.max(0, Math.min(1, 1.5 - Math.sqrt(Math.max(0, squares[v] / w - mean)) / 22));
+  }
+
+  // Something round looks about the same all round: where no photo shows it, the
+  // colours go over from what is seen on one side to what is seen on the other, at the
+  // same height.
+  function rings() {
+    const [RINGS, TURNS] = [80, 90];
+    const sum = new Float64Array(2 * RINGS * TURNS * 4);
+    const places = Array.from({ length: N }, (_, v) => placeOn(body, positions.subarray(v * 3, v * 3 + 3), normals.subarray(v * 3, v * 3 + 3)));
+    const cell = (p) => ((p.inner ? RINGS : 0) + Math.min(RINGS - 1, Math.floor(p.ring * RINGS))) * TURNS + (Math.floor(p.turn * TURNS) % TURNS);
+    places.forEach((p, v) => {
+      if (!known[v] || !p) return;
+      const at = cell(p) * 4;
+      for (let k = 0; k < 3; k++) sum[at + k] += tone[v * 3 + k];
+      sum[at + 3]++;
+    });
+    const colour = new Float32Array(2 * RINGS * TURNS * 3).fill(-1);
+    for (let ring = 0; ring < 2 * RINGS; ring++) {
+      const seen = [];
+      for (let u = 0; u < TURNS; u++) if (sum[(ring * TURNS + u) * 4 + 3] > 0) seen.push(u);
+      if (seen.length < 4) continue;
+      for (let u = 0; u < TURNS; u++) {
+        const mix = [0, 0, 0, 0];
+        for (const o of seen) {
+          const at = (ring * TURNS + o) * 4;
+          const d = Math.min(Math.abs(o - u), TURNS - Math.abs(o - u));
+          const w = 1 / (0.3 + d * d);
+          for (let k = 0; k < 3; k++) mix[k] += (w * sum[at + k]) / sum[at + 3];
+          mix[3] += w;
+        }
+        for (let k = 0; k < 3; k++) colour[(ring * TURNS + u) * 3 + k] = mix[k] / mix[3];
+      }
+    }
+    // Rings nobody saw at all look like the next one.
+    for (const half of [0, RINGS]) {
+      for (let ring = half; ring < half + RINGS; ring++) {
+        if (colour[ring * TURNS * 3] >= 0) continue;
+        for (let d = 1; d < RINGS; d++) {
+          const o = [ring - d, ring + d].find((r) => r >= half && r < half + RINGS && colour[r * TURNS * 3] >= 0 && sum.subarray(r * TURNS * 4, (r + 1) * TURNS * 4).some((x) => x));
+          if (o === undefined) continue;
+          colour.copyWithin(ring * TURNS * 3, o * TURNS * 3, (o + 1) * TURNS * 3);
+          break;
+        }
+      }
+    }
+    places.forEach((p, v) => {
+      if (known[v] || !p) return;
+      const half = p.inner ? RINGS : 0;
+      const [x, y] = [p.turn * TURNS - 0.5 + TURNS, Math.max(0, Math.min(RINGS - 1.001, p.ring * RINGS - 0.5))];
+      const [u, r] = [Math.floor(x), Math.floor(y)];
+      const [fu, fr] = [x - u, y - r];
+      const at = (ring, turn, k) => colour[((half + ring) * TURNS + (turn % TURNS)) * 3 + k];
+      if (at(r, u, 0) < 0 || at(r + 1, u, 0) < 0) return;
+      for (let k = 0; k < 3; k++) tone[v * 3 + k] = (at(r, u, k) * (1 - fu) + at(r, u + 1, k) * fu) * (1 - fr) + (at(r + 1, u, k) * (1 - fu) + at(r + 1, u + 1, k) * fu) * fr;
+      known[v] = 2;
+    });
   }
 
   // Places no photo shows (the underside, say) take over the colours around them.
@@ -208,6 +282,7 @@ export function paint({ positions, normals, indices }, views, grid, tell = () =>
     known[v] = 1;
     for (let k = 0; k < 3; k++) tone[v * 3 + k] = sums[v * 4 + k] / sums[v * 4 + 3];
   }
+  if (body) rings();
   for (;;) {
     const add = new Map();
     for (let e = 0; e < T * 3; e++) {
@@ -262,6 +337,7 @@ export function paint({ positions, normals, indices }, views, grid, tell = () =>
   // Each patch gets its own copy of its vertices.
   const outPositions = [];
   const outNormals = [];
+  const outSteady = [];
   const outIndices = new Uint32Array(T * 3);
   let written = 0;
   for (const chart of charts) {
@@ -277,6 +353,7 @@ export function paint({ positions, normals, indices }, views, grid, tell = () =>
           l = chart.vertices.length;
           local.set(v, l);
           chart.vertices.push(v);
+          outSteady.push(steady[v] < 0 ? 0 : 255 * steady[v]);
           for (let k = 0; k < 3; k++) {
             outPositions.push(positions[v * 3 + k]);
             outNormals.push(normals[v * 3 + k]);
@@ -323,7 +400,7 @@ export function paint({ positions, normals, indices }, views, grid, tell = () =>
       const w = sums[v * 4 + 3];
       if (!w) return;
       readPhoto(tex, q[0], q[1], rgb);
-      for (let k = 0; k < 3; k++) chart.delta[l * 3 + k] = Math.max(-50, Math.min(50, sums[v * 4 + k] / w - rgb[k]));
+      for (let k = 0; k < 3; k++) chart.delta[l * 3 + k] = Math.max(-limit, Math.min(limit, sums[v * 4 + k] / w - rgb[k]));
     });
     chart.w = (u1 - chart.u0) * tex.scale;
     chart.h = (v1 - chart.v0) * tex.scale;
@@ -443,6 +520,7 @@ export function paint({ positions, normals, indices }, views, grid, tell = () =>
     normals: new Float32Array(outNormals),
     uvs: outUv,
     indices: outIndices,
+    steady: Uint8Array.from(outSteady),
     atlas: { width: ATLAS_WIDTH, height, rgba: atlas },
   };
 }

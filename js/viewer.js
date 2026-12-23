@@ -39,6 +39,27 @@ export function createViewer(container) {
   shadow.visible = false;
   scene.add(shadow);
 
+  // What glass and metal reflect: a bright room with two windows. Only made if needed.
+  let room = null;
+  const surroundings = () => {
+    if (room) return room;
+    const place = new THREE.Scene();
+    const box = (colour, size, at) => {
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(...size), new THREE.MeshBasicMaterial({ color: new THREE.Color(...colour), side: THREE.DoubleSide }));
+      mesh.position.set(...at);
+      place.add(mesh);
+    };
+    box([0.62, 0.64, 0.68], [10, 6, 10], [0, 0, 0]);
+    box([0.3, 0.28, 0.26], [10, 0.1, 10], [0, -2.9, 0]);
+    box([9, 9, 9], [0.1, 2.6, 2.2], [-4.8, 0.6, 1.5]);
+    box([6, 6, 6.6], [2.2, 2.4, 0.1], [2.4, 0.8, 4.8]);
+    box([5, 5, 5], [3, 0.1, 3], [0, 2.9, -1]);
+    const maker = new THREE.PMREMGenerator(renderer);
+    room = maker.fromScene(place, 0.02).texture;
+    maker.dispose();
+    return room;
+  };
+
   let current = null;
   let recording = false;
   const resize = () => {
@@ -68,9 +89,17 @@ export function createViewer(container) {
   };
 
   return {
-    async show(glb) {
+    // stay: keep looking from where the last model was looked at.
+    async show(glb, stay = false) {
       // The loader needs a buffer of its own that starts at byte 0.
       const { scene: object } = await new GLTFLoader().parseAsync(new Uint8Array(glb).buffer, '');
+      object.traverse(({ material }) => {
+        if (!material?.isMeshStandardMaterial) return;
+        material.envMap = surroundings();
+        const glass = material.transparent;
+        material.envMapIntensity = glass ? 1.6 : 1.3;
+        material.depthWrite = !glass;
+      });
       const box = new THREE.Box3().setFromObject(object);
       const size = box.getSize(new THREE.Vector3());
       const largest = Math.max(size.x, size.y, size.z);
@@ -84,6 +113,7 @@ export function createViewer(container) {
       shadow.scale.set((size.x / largest) * 1.7, (size.z / largest) * 1.7, 1);
       shadow.position.y = -size.y / largest / 2 - 0.002;
       shadow.visible = true;
+      if (stay) return;
       // Step back far enough for the model to fit a narrow (portrait) view.
       resize();
       const far = 2.1 / Math.min(1, container.clientWidth / container.clientHeight || 1);

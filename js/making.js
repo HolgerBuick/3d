@@ -14,6 +14,7 @@ let stop = null;
 export function begin(names, photos, note, stopped) {
   steps = plan(names, photos);
   steps.tell(names[0], 0);
+  localStorage.setItem(STEP, steps.title(steps.current));
   stop = stopped;
   $('makingTitle').textContent = 'Dein 3D-Modell wird erstellt';
   $('making').dataset.state = 'busy';

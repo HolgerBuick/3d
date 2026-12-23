@@ -4,7 +4,7 @@
 // the object again in other photos; the object may be turned in the hand or walked
 // around, in any order. The turntable way needs no pattern on the object, but a
 // fixed phone and one full turn in order. What follows is the same for both.
-import { clearness, empty, openness, rimmed, shape as shapeRound } from './round.js';
+import { clearness, empty, handle, openness, rimmed, roomFor, shape as shapeRound } from './round.js';
 import { carve, closeBehind, cut, flatten, hollow } from './carve.js';
 import { deepen, measure } from './depth.js';
 import { makeCrew } from './crew.js';
@@ -144,11 +144,12 @@ async function build({ views, space, floor, body, cameras, upright, neighbours, 
 // A round body, see round.js. Reflections do not matter here: comparing photos is only
 // asked whether the inside is empty.
 export async function round({ views, space, body, neighbours, report }, options, progress, crew) {
-  const { min, max } = space;
+  const grip = handle(body, views);
+  const { min, max } = grip ? roomFor(grip, body, space) : space;
   const step = Math.max(...[0, 1, 2].map((k) => max[k] - min[k])) / options.resolution;
   const size = [0, 1, 2].map((k) => Math.ceil((max[k] - min[k]) / step) + 5);
   const grid = { field: new Float32Array(size[0] * size[1] * size[2]), size, origin: min.map((m) => m - 2 * step), step };
-  report.handle = shapeRound(body, grid, views).handle;
+  report.handle = shapeRound(body, grid, views, grip).handle;
   report.clear = clearness(body, views);
   progress('shape', 1);
   let open = 0;
@@ -164,7 +165,7 @@ export async function round({ views, space, body, neighbours, report }, options,
   const most = Math.max(...body.radii);
   if (body.radii.at(-4) > 0.5 * most && (open > 0.3 || report.glass)) {
     body = rimmed(body);
-    report.handle = shapeRound(body, grid, views).handle;
+    shapeRound(body, grid, views, grip);
     empty(body, grid);
   }
   progress('surface', 0);

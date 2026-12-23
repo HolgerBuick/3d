@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { apply, eyePosition, makeCamera, photoMatrix, ray } from '../js/geometry.js';
 import { signedDistance } from '../js/calibrate.js';
-import { clearness, empty, isRound, shape, turnedBody } from '../js/round.js';
+import { clearness, empty, handle, isRound, roomFor, shape, turnedBody } from '../js/round.js';
 import { lookOf, toGlb, withLook } from '../js/glb.js';
 
 const [width, height, n] = [240, 200, 18];
@@ -65,7 +65,14 @@ const side = 80;
 const grid = () => ({ field: new Float32Array(side ** 3), size: [side, side, side], origin: [-0.24, -0.24, -0.24], step });
 const value = ({ field }, x, y, z) => field[[z, y, x].reduce((sum, c) => sum * side + Math.round((c + 0.24) / step), 0)];
 const solid = grid();
-assert.ok(shape(body, solid, views).handle, 'handle not found');
+const found = handle(body, views);
+assert.ok(found, 'handle not found');
+const tight = { min: [-0.15, low, -0.15], max: [0.15, high, 0.15] };
+const room = roomFor(found, body, tight);
+const tip = [0, 1].map((k) => [Math.cos, Math.sin][k](grip.angle) * (wall(0) + grip.out));
+assert.ok(room.max[0] >= tip[0] - 0.005 && room.max[2] >= tip[1] - 0.005 && room.max[2] < tip[1] + 0.06, `no room for the handle: ${JSON.stringify(room)}`);
+assert.deepEqual(room.min, tight.min);
+shape(body, solid, views, found);
 const at = (r, angle) => [r * Math.cos(angle), 0, r * Math.sin(angle)];
 assert.ok(value(solid, ...at(wall(0) + 0.064, grip.angle)) > 0.5, 'handle missing');
 for (const off of [1.5, 3, 4.5]) assert.ok(value(solid, ...at(wall(0) + 0.03, grip.angle + off)) < 0.5, 'something sticks out where nothing is');

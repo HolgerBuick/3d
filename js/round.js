@@ -515,9 +515,8 @@ export function handle(body, views) {
 }
 
 // Fills a grid with the body and its handle, if it has one.
-export function shape(body, { field, size, origin, step }, views) {
+export function shape(body, { field, size, origin, step }, views, grip = handle(body, views)) {
   const [nx, ny, nz] = size;
-  const grip = handle(body, views);
   const { axis } = body;
   for (let z = 0, i = 0; z < nz; z++) {
     for (let y = 0; y < ny; y++) {
@@ -542,6 +541,17 @@ export function shape(body, { field, size, origin, step }, views) {
     }
   }
   return { handle: grip && { angle: grip.angle, value: grip.value } };
+}
+
+// The space made large enough for the handle.
+export function roomFor({ cells, wide, pace, thick, c, s, low, high }, { axis }, { min, max }) {
+  const far = (cells.reduce((most, p) => Math.max(most, p % wide), 0) + 2) * pace;
+  const tips = [low, low + high * pace].map((y) => [axis.x + axis.a * y + far * c, axis.z + axis.b * y + far * s]);
+  const [x, z] = [0, 1].map((k) => tips.map((tip) => tip[k]));
+  return {
+    min: [Math.min(min[0], ...x.map((v) => v - thick)), min[1], Math.min(min[2], ...z.map((v) => v - thick))],
+    max: [Math.max(max[0], ...x.map((v) => v + thick)), max[1], Math.max(max[2], ...z.map((v) => v + thick))],
+  };
 }
 
 // Does light pass through it? Then the colour just inside its edge follows the colour

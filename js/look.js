@@ -98,7 +98,7 @@ export async function recognise(photo, point) {
         one.value = one.crisp * Math.min(1, one.share / 0.01) * Math.exp(-Math.hypot(at[0] - point[0], at[1] - point[1]));
         if (!best || one.value > best.value) best = one;
       }
-      if (best?.value > 0.75) break;
+      if (best?.value > 0.88) break;
     }
     if (best && (lost || best.value > crisp + 0.15)) return best.sure;
     if (lost) return found;

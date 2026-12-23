@@ -9,6 +9,7 @@ import { recognise, warmUp, releaseRecogniser } from './recognise.js';
 import { watchForStillness, beep } from './capture.js';
 import * as making from './making.js';
 import { overview } from './report.js';
+import { watchLinks } from './live.js';
 import { waysFor } from './steps.js';
 import {
   saveModel, listModels, deleteModel, savePhoto, readPhoto, listPhotoIds, deletePhoto, saveWork, readWork,
@@ -540,7 +541,8 @@ function shoot(automatic, picture) {
 // Takes a photo back that shows no object, or a hand reaching into the picture.
 async function check(photo, r, automatic) {
   await study(photo, r);
-  const box = boundingBox(mask(photo, r), photo.width, photo.height);
+  const m = mask(photo, r);
+  const box = boundingBox(m, photo.width, photo.height);
   const missing = !box || box.area < photo.width * photo.height * 0.002;
   const at = r.photos.indexOf(photo);
   // Once the object has been turned on, a gap would be worse than a poor photo.
@@ -549,6 +551,7 @@ async function check(photo, r, automatic) {
     // One picture more or less does not matter here.
     if (at >= 0 && missing) r.photos.splice(at, 1);
     if (missing && $('capture').open) hint('Der Gegenstand ist nicht zu sehen. Halte ihn in den Kreis.');
+    if (!missing) links?.add({ width: photo.width, height: photo.height, mask: m, hand: photo.hand, rgba: photo.rgba, fov: Number($('zoom').value) });
   } else if (at >= 0 && $('capture').open && (missing || (automatic && box.clipped && latest))) {
     r.photos.splice(at, 1);
     beep(300);
@@ -599,6 +602,8 @@ async function photograph(index, kind, again = false) {
     }
     running = false;
     hint();
+    $('links').hidden = true;
+    if (free) links = watchLinks(showLinks);
     $('capture').showModal();
     watcher = free
       ? watchForPictures($('video'), (picture) => shoot(true, picture), () => running && hint('Zu schnell, die Bilder verwischen. Bitte langsamer.'))
@@ -618,10 +623,21 @@ $('camera').onclick = () => photograph(0, 'plate');
 $('second2').onclick = () => photograph(1, rounds[0].kind === 'plate' ? 'plate' : 'free');
 $('resume2').onclick = () => photograph(0, rounds.at(-1).kind, true);
 
+let links = null; // checks whether the pictures fit together
+
+function showLinks({ text, state, alarm }) {
+  $('links').hidden = false;
+  $('links').textContent = text;
+  $('links').dataset.state = state;
+  if (alarm) beep(300);
+}
+
 function stopCamera() {
   window.removeEventListener('deviceorientation', onTilt);
   watcher?.stop();
   watcher = null;
+  links?.stop();
+  links = null;
   stream?.getTracks().forEach((t) => t.stop());
   stream = null;
   maySleep();

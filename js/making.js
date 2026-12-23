@@ -13,6 +13,7 @@ let stop = null;
 // when the user gives up.
 export function begin(names, photos, note, stopped) {
   steps = plan(names, photos);
+  steps.tell(names[0], 0);
   stop = stopped;
   $('makingTitle').textContent = 'Dein 3D-Modell wird erstellt';
   $('making').dataset.state = 'busy';
@@ -63,8 +64,8 @@ function show() {
   const { current } = steps;
   const share = steps.share;
   $('progress').value = share;
-  const number = Math.max(1, steps.steps.indexOf(current) + 1);
-  const phase = `Schritt ${number} von ${steps.steps.length}: ${current ? steps.title(current) : 'Es geht los'}`;
+  const number = steps.steps.indexOf(current) + 1;
+  const phase = `Schritt ${number} von ${steps.steps.length}: ${steps.title(current)}`;
   if ($('phase').textContent !== phase) $('phase').textContent = phase; // is read aloud
   const left = steps.left;
   const passed = Math.round(steps.elapsed);

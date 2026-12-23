@@ -38,6 +38,9 @@ nimm danach **weitere Fotos** auf.
    Bei Tassen, Schalen und Vasen **Innen hohl** wählen.
 5. Empfohlen: **Runde von oben aufnehmen**, mit dem Handy höher und schräg nach unten.
 
+Beim freien Aufnehmen prüft die App jedes Bild sofort: Sie zeigt, wie viele schon zusammenhängen,
+und warnt gleich, wenn das Muster nicht reicht oder du zu schnell drehst.
+
 Während der Berechnung zeigt ein Fenster jeden Schritt, die ungefähre Restzeit und am Ende
 immer, ob es geklappt hat und warum nicht. Mit **Prüfbild teilen** bekommst du ein Bild mit
 allen Fotos und dem, was die App darauf erkannt hat; damit lässt sich ein Fehler finden.
@@ -80,6 +83,7 @@ Plain JavaScript without a build step. Serve the folder with any web server, e.g
 | `js/segment.js` | Turns its result, or a comparison with the background, into an outline |
 | `js/geometry.js` | Camera and turntable model |
 | `js/making.js`, `js/steps.js` | The window shown while a model is made: steps, time left, how it ended |
+| `js/live.js`, `js/sfm/live.js` | While pictures are taken: do they fit together, is there enough pattern |
 | `js/report.js` | One picture of all photos and what was recognised, to find out what went wrong |
 | `js/reconstruct.js`, `js/worker.js`, `js/crew.js` | The way from photos to model; spreading the work over processor cores |
 | `js/sfm/` | Free photos: structure from motion (`features` SIFT, `match`, `pose` minimal solvers, `mapper` incremental mapping, `adjust` bundle adjustment, `arrange` puts it together) |
@@ -97,7 +101,7 @@ Plain JavaScript without a build step. Serve the folder with any web server, e.g
 When adding a file, also list it in `sw.js` and raise the cache number there.
 
 Test (needs Playwright with Chromium): `node test/e2e.mjs`.
-Free photos: `node test/free.mjs [picture.png] [plain | number of motifs]` (fewer motifs are harder). What people see meanwhile: `node test/making.mjs`. Automatic pictures and video: `node test/film.mjs camera|file`. A sliding plate: `node test/slip.mjs`. Hollows (Node only): `node test/depth.mjs`. Being closed midway: `node test/resume.mjs`. Bad input (Node only): `node test/robust.mjs`
+Free photos: `node test/free.mjs [picture.png] [plain | number of motifs]` (fewer motifs are harder). What people see meanwhile: `node test/making.mjs`. Automatic pictures and video: `node test/film.mjs camera|file` (`camera picture.png poor`: is there a warning in time?). A sliding plate: `node test/slip.mjs`. Hollows (Node only): `node test/depth.mjs`. Being closed midway: `node test/resume.mjs`. Bad input (Node only): `node test/robust.mjs`
 
 [three.js](https://threejs.org) is included in `vendor/` under the MIT licence,
 [MediaPipe](https://github.com/google-ai-edge/mediapipe) Tasks Vision 0.10.14 with its

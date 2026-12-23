@@ -135,6 +135,17 @@ export function compare({ photos, pairs, limit, still }, tell = () => {}) {
   return results;
 }
 
+// Only the largest spots of a photo, for a quick look.
+export function largest({ x, y, size, codes, bits }) {
+  const order = Array.from(size.keys()).sort((a, b) => size[b] - size[a]).slice(0, 200);
+  const part = { x: order.map((i) => x[i]), y: order.map((i) => y[i]), bits: new Int32Array(order.length * 4), codes: new Uint8Array(order.length * 128) };
+  order.forEach((i, k) => {
+    part.bits.set(bits.subarray(i * 4, i * 4 + 4), k * 4);
+    part.codes.set(codes.subarray(i * 128, i * 128 + 128), k * 128);
+  });
+  return part;
+}
+
 // Which photos are worth comparing closely: a quick look at the largest spots.
 // The fewer spots there are, the less a comparison costs and the more every link counts.
 // only: numbers of photos of which at least one must take part, or null.
@@ -144,15 +155,7 @@ export function candidates(photos, most = 10, only = null) {
   const wanted = new Set();
   const add = (a, b) => a !== b && (!only || only.includes(a) || only.includes(b)) && wanted.add(Math.min(a, b) * n + Math.max(a, b));
   const scores = photos.map(() => []);
-  const coarse = photos.map(({ x, y, size, codes, bits }) => {
-    const order = Array.from(size.keys()).sort((a, b) => size[b] - size[a]).slice(0, 200);
-    const part = { x: order.map((i) => x[i]), y: order.map((i) => y[i]), bits: new Int32Array(order.length * 4), codes: new Uint8Array(order.length * 128) };
-    order.forEach((i, k) => {
-      part.bits.set(bits.subarray(i * 4, i * 4 + 4), k * 4);
-      part.codes.set(codes.subarray(i * 128, i * 128 + 128), k * 128);
-    });
-    return part;
-  });
+  const coarse = photos.map(largest);
   for (let a = 0; a < n; a++) {
     for (let b = a + 1; b < n; b++) {
       if (only && !only.includes(a) && !only.includes(b)) continue;

@@ -1,18 +1,19 @@
 // The camera taking pictures by itself while something is turned in front of it,
-// and the same from a video file. Usage: node test/film.mjs camera|file [picture.png]
+// and the same from a video file. Usage: node test/film.mjs camera|file [picture.png] [poor]
 import assert from 'node:assert/strict';
 import { address, chromium, server } from './serve.mjs';
 
 const way = process.argv[2] ?? 'camera';
+const fewer = process.argv[4] === 'poor'; // hardly any pattern: warned in time?
 const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
 try {
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
   page.on('pageerror', (e) => console.log('page error', e.message));
   await page.goto(address);
   // One and a half minutes of turning would be natural; here it goes faster.
-  await page.evaluate(async (seconds) => {
+  await page.evaluate(async ([seconds, extras]) => {
     const { tumble } = await import('./test/tumble.js');
-    const { canvas, draw } = tumble();
+    const { canvas, draw } = tumble(false, extras);
     let from = null;
     const step = () => {
       const f = from ? Math.min(1, (performance.now() - from) / 1000 / seconds) : 0;
@@ -24,13 +25,21 @@ try {
     window.begin = () => (from = performance.now());
     window.film = canvas.captureStream(15);
     navigator.mediaDevices.getUserMedia = async () => window.film;
-  }, way === 'camera' ? 32 : 16);
+  }, [way === 'camera' ? 32 : 16, fewer ? 0 : 260]);
   if (way === 'camera') {
     await page.click('#cameraFree');
     await page.waitForSelector('#capture[open]');
     await page.click('#shoot');
     await page.evaluate(() => window.begin());
     await page.waitForFunction(() => window.turned || /Genug/.test(document.getElementById('hint').textContent), null, { timeout: 60000 });
+    const checked = await page.textContent('#links');
+    console.log('while taking pictures:', checked);
+    assert.match(checked, fewer ? /Zu wenig Muster/ : /hängen schon zusammen\.$/);
+    if (process.argv[3]) await page.screenshot({ path: process.argv[3].replace('.png', '-live.png') });
+    if (fewer) {
+      console.log('ok');
+      process.exit(0);
+    }
     await page.click('#done');
   } else {
     const data = await page.evaluate(async () => {

@@ -1,14 +1,14 @@
 // Lets the installed app start without internet. Online, the newest version is
 // always used; the stored copy is only the fallback.
 const PREFIX = 'photo-to-3d-';
-const CACHE = `${PREFIX}10`;
+const CACHE = `${PREFIX}11`;
 // The object recognition is large and never changes: fetched once, kept for good.
 const VISION = `${PREFIX}vision-1`;
 const FILES = [
   './', 'style.css', 'manifest.webmanifest',
   'js/align.js', 'js/app.js', 'js/calibrate.js', 'js/capture.js', 'js/carve.js', 'js/crew.js', 'js/demo.js', 'js/depth.js', 'js/frames.js', 'js/geometry.js', 'js/glb.js', 'js/hands.js',
-  'js/install.js', 'js/look.js', 'js/making.js', 'js/mesh.js', 'js/pattern.js', 'js/photos.js', 'js/recognise.js', 'js/recognise-worker.js', 'js/reconstruct.js', 'js/report.js', 'js/segment.js', 'js/steps.js', 'js/store.js', 'js/texture.js', 'js/turntable.js', 'js/viewer.js', 'js/worker.js',
-  'js/sfm/adjust.js', 'js/sfm/arrange.js', 'js/sfm/features.js', 'js/sfm/linear.js', 'js/sfm/mapper.js', 'js/sfm/match.js', 'js/sfm/pose.js', 'js/sfm/repair.js',
+  'js/install.js', 'js/live.js', 'js/look.js', 'js/making.js', 'js/mesh.js', 'js/pattern.js', 'js/photos.js', 'js/recognise.js', 'js/recognise-worker.js', 'js/reconstruct.js', 'js/report.js', 'js/segment.js', 'js/steps.js', 'js/store.js', 'js/texture.js', 'js/turntable.js', 'js/viewer.js', 'js/worker.js',
+  'js/sfm/adjust.js', 'js/sfm/arrange.js', 'js/sfm/features.js', 'js/sfm/linear.js', 'js/sfm/live.js', 'js/sfm/mapper.js', 'js/sfm/match.js', 'js/sfm/pose.js', 'js/sfm/repair.js',
   'vendor/controls/OrbitControls.js', 'vendor/loaders/GLTFLoader.js',
   'vendor/utils/BufferGeometryUtils.js', 'vendor/utils/SkeletonUtils.js',
   'vendor/three.core.js', 'vendor/three.module.js',

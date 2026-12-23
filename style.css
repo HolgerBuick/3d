@@ -64,6 +64,8 @@ video { flex: 1; min-height: 0; width: 100%; object-fit: contain; }
 .panel select { background: #111a2e; }
 .two { display: flex; justify-content: space-between; align-items: center; margin: .4rem 0; }
 #hint { margin: 0; font-size: 1.05rem; }
+#links { margin: 0; padding: 0.4rem 0.7rem; border-radius: 0.6rem; background: #14532d; color: #fff; font-size: 0.95rem; }
+#links[data-state=poor] { background: #92400e; }
 #ring { --part: 0; width: 4rem; height: 4rem; border-radius: 50%; display: grid; place-items: center; background: radial-gradient(closest-side, #111a2e 78%, transparent 80%), conic-gradient(#ffd166 calc(var(--part) * 360deg), #ffffff30 0); }
 #capture { position: fixed; }
 #target { position: absolute; left: 50%; top: calc((100dvh - var(--panel, 19rem)) / 2); width: min(60vw, 40vh); aspect-ratio: 1; transform: translate(-50%, -50%); border: 2px dashed #ffffffb0; border-radius: 50%; pointer-events: none; }

@@ -63,7 +63,7 @@ function shrink(view, factor) {
       grey[y * w + x] = sum / ((y1 - y0) * (x1 - x0));
       const u = Math.min(view.width - 1, Math.floor(tex.x + (x + 0.5) / factor));
       const v = Math.min(view.height - 1, Math.floor(tex.y + (y + 0.5) / factor));
-      inside[y * w + x] = view.sdf[v * view.width + u] > 0 ? 1 : 0;
+      inside[y * w + x] = (view.clear ?? view.sdf)[v * view.width + u] > 0 ? 1 : 0;
     }
   }
   const P = Float64Array.from(view.P);
@@ -223,16 +223,11 @@ function settle({ w, h, inside }, cost) {
   return total;
 }
 
-// Neighbours up to about 30° away on either side.
-const reachOf = (n) => Math.max(1, Math.min(2, Math.floor(n / 12)));
-
-// Distances for some of the photos. pictures: [[picture]] by round;
-// chosen: [[round, photo]]. Can run in another worker.
+// Distances for some of the photos. pictures: all small pictures; chosen: [{ i,
+// sides }], see deepen(). Can run in another worker.
 export function measure({ pictures, grid, chosen }) {
-  return chosen.map(([r, i]) => {
-    const small = pictures[r];
-    const n = small.length;
-    const a = small[i];
+  return chosen.map(({ i, sides }) => {
+    const a = pictures[i];
     const { first, last } = range(a, grid);
     let low = Infinity;
     let high = 0;
@@ -242,8 +237,7 @@ export function measure({ pictures, grid, chosen }) {
       high = Math.max(high, last[p]);
     }
     if (!(high > low)) return null;
-    const side = (sign) => Array.from({ length: reachOf(n) }, (_, k) => small[(i + sign * (k + 1) + n) % n]);
-    const { cost, plane } = compare(a, [side(1), side(-1)], { first, last, low, margin: 1.5 * grid.step }, high);
+    const { cost, plane } = compare(a, sides.map((side) => side.map((k) => pictures[k])), { first, last, low, margin: 1.5 * grid.step }, high);
     const total = settle(a, cost);
     const depth = new Float32Array(a.w * a.h);
     const sure = new Float32Array(a.w * a.h);
@@ -261,63 +255,48 @@ export function measure({ pictures, grid, chosen }) {
       depth[p] = plane(k + shift);
       sure[p] = 1 - c;
     }
-    return { r, i, depth, sure, spacing: plane(1) - plane(0) };
+    return { i, depth, sure, spacing: plane(1) - plane(0) };
   });
 }
 
-// rounds: [[view]], each a full turn in order; views have P, eye, sdf, tex.
-// Takes out of the grid what the photos show to be empty. `helpers`: functions
-// that do the work of measure() elsewhere and return a promise.
-export async function deepen(rounds, grid, helpers = []) {
+// views have P, eye, sdf, tex. neighbours, per view: { sides: photos on one side and
+// on the other to compare with, check: photos that must confirm the result, or null
+// to skip this photo }. Takes out of the grid what the photos show to be empty.
+export async function deepen(views, neighbours, grid, crew) {
   const { field, size, origin, step } = grid;
   const [nx, ny, nz] = size;
-  const pictures = rounds.map((views) => {
-    const largest = Math.max(...views.map((v) => (v.tex.width * v.tex.height) / v.tex.scale ** 2));
-    return views.map((v) => shrink(v, Math.min(1, Math.sqrt(AREA / largest))));
-  });
-  // Of many photos, every other one is enough.
-  const every = pictures.map((p) => (p.length >= 24 ? 2 : 1));
-  const all = pictures.flatMap((list, r) => list.map((_, i) => [r, i]).filter(([, i]) => i % every[r] === 0));
-  const shares = Array.from({ length: helpers.length + 1 }, (_, k) => all.filter((_, i) => i % (helpers.length + 1) === k));
-  const jobs = shares.map((chosen) => ({ pictures, grid, chosen }));
-  const away = helpers.map((help, k) => help(jobs[k + 1]).catch(() => null));
-  const found = measure(jobs[0]);
-  for (const [k, promise] of away.entries()) found.push(...((await promise) ?? measure(jobs[k + 1])));
+  const largest = Math.max(...views.map((v) => (v.tex.width * v.tex.height) / v.tex.scale ** 2));
+  const pictures = views.map((v) => shrink(v, Math.min(1, Math.sqrt(AREA / largest))));
+  const all = neighbours.flatMap(({ sides, check }, i) => (check && sides.some((s) => s.length) ? [{ i, sides: sides.filter((s) => s.length) }] : []));
+  const jobs = crew.split(all).map((chosen) => ({ pictures, grid, chosen }));
+  const own = pictures.map(() => null);
+  for (const m of (await crew.run('measure', jobs)).flat()) if (m) own[m.i] = { ...pictures[m.i], ...m };
 
-  const maps = [];
-  for (const [r, small] of pictures.entries()) {
-    const n = small.length;
-    const own = small.map((a, i) => {
-      const m = found.find((f) => f && f.r === r && f.i === i);
-      return m ? { ...a, ...m } : null;
-    });
-    // Only believe what a neighbouring photo measures as well.
-    const checked = own.map((a, i) => {
-      if (!a) return null;
-      const good = new Float32Array(a.depth.length);
-      for (let y = 0; y < a.h; y++) {
-        for (let x = 0; x < a.w; x++) {
-          const p = y * a.w + x;
-          const t = a.depth[p];
-          if (!t) continue;
-          const X = [0, 1, 2].map((k) => a.eye[k] + t * (a.M[k * 3] * (x + 0.5) + a.M[k * 3 + 1] * (y + 0.5) + a.M[k * 3 + 2]));
-          for (const s of [-2, -1, 1, 2].map((k) => k * every[r])) {
-            const o = own[(i + s + 2 * n) % n];
-            if (!o) continue;
-            const { P } = o;
-            const w = P[8] * X[0] + P[9] * X[1] + P[10] * X[2] + P[11];
-            const u = Math.floor((P[0] * X[0] + P[1] * X[1] + P[2] * X[2] + P[3]) / w);
-            const v = Math.floor((P[4] * X[0] + P[5] * X[1] + P[6] * X[2] + P[7]) / w);
-            if (u < 0 || v < 0 || u >= o.w || v >= o.h) continue;
-            const other = o.depth[v * o.w + u];
-            if (other && Math.abs(other - w) < 2 * a.spacing) good[p]++;
-          }
+  // Only believe what a neighbouring photo measures as well.
+  const maps = own.flatMap((a, i) => {
+    if (!a) return [];
+    const good = new Float32Array(a.depth.length);
+    for (let y = 0; y < a.h; y++) {
+      for (let x = 0; x < a.w; x++) {
+        const p = y * a.w + x;
+        const t = a.depth[p];
+        if (!t) continue;
+        const X = [0, 1, 2].map((k) => a.eye[k] + t * (a.M[k * 3] * (x + 0.5) + a.M[k * 3 + 1] * (y + 0.5) + a.M[k * 3 + 2]));
+        for (const k of neighbours[i].check) {
+          const o = own[k];
+          if (!o) continue;
+          const { P } = o;
+          const w = P[8] * X[0] + P[9] * X[1] + P[10] * X[2] + P[11];
+          const u = Math.floor((P[0] * X[0] + P[1] * X[1] + P[2] * X[2] + P[3]) / w);
+          const v = Math.floor((P[4] * X[0] + P[5] * X[1] + P[6] * X[2] + P[7]) / w);
+          if (u < 0 || v < 0 || u >= o.w || v >= o.h) continue;
+          const other = o.depth[v * o.w + u];
+          if (other && Math.abs(other - w) < 2 * a.spacing) good[p]++;
         }
       }
-      return { ...a, good };
-    });
-    maps.push(...checked.filter(Boolean));
-  }
+    }
+    return [{ ...a, good }];
+  });
 
   // Every photo votes on every point: in front of what it sees there is nothing.
   const thick = 3 * step;

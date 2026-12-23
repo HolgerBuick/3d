@@ -69,7 +69,7 @@ export function paint({ positions, normals, indices }, views, grid) {
       // Close to the outline the photo mixes object and background.
       const view = views[i];
       apply(view.P, p[0], p[1], p[2], q);
-      const edge = sample(view.sdf, view.width, view.height, q[0], q[1]);
+      const edge = sample(view.clear ?? view.sdf, view.width, view.height, q[0], q[1]);
       if (edge > 1.2) score[t * V + i] = dot * Math.min(1, edge / 4);
     }
   }

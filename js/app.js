@@ -730,10 +730,16 @@ function describe(report, clipped) {
   return report.way === 'free' ? describeFree(report) : describePlate(report, clipped);
 }
 
-function describeFree({ fit, placed, total, dropped, outlines: poor, unseen, round, glass }) {
-  const notes = [placed >= total * 0.8 && fit > 0.85 && unseen < 0.5 ? `✓ ${placed} von ${total} Fotos passen zusammen.` : `${placed} von ${total} Fotos ließen sich zuordnen. Mehr Fotos in kleineren Schritten helfen.`];
+// How well form and outlines must agree. Where the form was found from outlines and
+// colours alone, photos placed wrongly can support each other: more is asked for there.
+const enough = ({ looks }) => (looks ? 0.92 : 0.85);
+const convincing = (report) => (report.way === 'free' ? report.placed >= report.total * 0.8 && report.fit > enough(report) && report.unseen < 0.5 : report.error < 2.2);
+
+function describeFree(report) {
+  const { fit, placed, total, dropped, outlines: poor, unseen, round, glass } = report;
+  const notes = [convincing(report) ? `✓ ${placed} von ${total} Fotos passen zusammen.` : `${placed} von ${total} Fotos ließen sich zuordnen. ${report.looks ? 'Einfarbige Dinge ohne Muster sind schwer: Lege eine bunte Zeitung darunter, lass alles liegen und gehe mit dem Handy langsam darum herum.' : 'Mehr Fotos in kleineren Schritten helfen.'}`];
   if (round) notes.push(glass ? 'Durchsichtiges Glas erkannt. Unten kannst du die Oberfläche ändern.' : 'Runde Form erkannt. Glänzt es oder ist es aus Glas? Dann stelle das unten ein.');
-  if (fit <= 0.85) notes.push('Form und Fotos passen nur ungefähr zusammen.');
+  if (fit <= enough(report)) notes.push('Form und Fotos passen nur ungefähr zusammen.');
   if (dropped.length) notes.push(`Nicht benutzt: Foto ${dropped.join(', ')}.`);
   if (poor.length) notes.push(`Umriss nicht benutzt, weil unpassend: Foto ${poor.join(', ')}.`);
   if (unseen > 0.3) notes.push('Von manchen Seiten gibt es keine Fotos, dort ist die Form geraten. Du kannst unten weitere Fotos aufnehmen.');
@@ -856,7 +862,7 @@ async function build(count) {
     $('report').dataset.report = JSON.stringify(report);
     $('status').textContent = 'Fertig.';
     await keep();
-    const good = report.way === 'free' ? report.placed >= report.total * 0.8 && report.fit > 0.85 && report.unseen < 0.5 : report.error < 2.2;
+    const good = convincing(report);
     outcome(good ? 'good' : 'poor', good ? 'Dein 3D-Modell ist fertig' : 'Das Modell ist fertig, aber ungenau', $('report').textContent.replace('✓ ', ''), { report });
   } catch (error) {
     if (error instanceof Stopped) {

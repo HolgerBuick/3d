@@ -43,27 +43,43 @@ export async function reconstruct(rounds, options, progress = () => {}, crew = m
 
 async function findCameras(rounds, options, progress, crew) {
   const total = rounds.reduce((sum, r) => sum + r.photos.length, 0);
-  const { scene: free, clues } = await arrange(rounds, options, progress, crew);
-  const share = free ? free.views.length / total : 0;
-  if (share >= 0.8 && free.views.length >= 8 && free.fit > FITS) return free;
-
-  // Too little pattern, or photos that do not belong together.
   const plates = rounds.filter(({ photos, free: loose }) => !loose && photos.length >= 8 && photos.every((p) => p.width === photos[0].width && p.height === photos[0].height));
-  let problem = new Error(reason(clues, total));
-  if (plates.length && plates[0] === rounds[0]) {
+  let problem = null;
+  let turned; // undefined: not tried yet
+  const turntable = async () => {
+    if (turned !== undefined) return turned;
+    turned = null;
+    if (!plates.length || plates[0] !== rounds[0]) return null;
     try {
       const most = plates.length > 1 ? 0.5 : 1;
       progress('plate', 0);
       const read = await crew.run('round', plates.map((round) => ({ round, options })), (f) => progress('plate', most * f));
-      const scene = joinRounds(read, options, (f) => progress('plate', most + (1 - most) * f));
-      if (!free || free.views.length < 8 || free.fit < FITS || scene.report.error < (share > 0.5 ? 1 : 2.2)) return scene;
+      turned = joinRounds(read, options, (f) => progress('plate', most + (1 - most) * f));
     } catch (error) {
       if (error.constructor !== Error) console.warn(error);
       else problem = error;
     }
+    return turned;
+  };
+
+  // If it was a plate, or looks like one, and that explains the photos, nothing else
+  // is needed.
+  if (plates.length === rounds.length) {
+    const scene = await turntable();
+    if (scene && scene.report.error < (rounds.every((r) => r.fixed) ? 1 : 0.5) && scene.report.second?.used !== false) return scene;
   }
+  const { scene: free, clues } = await arrange(rounds, options, progress, crew);
+  const share = free ? free.views.length / total : 0;
+  if (share >= 0.8 && free.views.length >= 8 && free.fit > FITS) {
+    // Beyond doubt, or without an alternative. Otherwise both ways have to compete.
+    if (!plates.length || (free.fit > 0.95 && free.report.unseen < 0.5)) return free;
+  }
+
+  // Too little pattern, or photos that do not belong together.
+  const scene = await turntable();
+  if (scene && (!free || free.views.length < 8 || free.fit < FITS || scene.report.error < (share > 0.5 ? 1 : 2.2))) return scene;
   if (free && free.views.length >= 6 && free.fit > 0.8) return free;
-  throw Object.assign(problem, { clues });
+  throw Object.assign(problem ?? new Error(reason(clues, total)), { clues });
 }
 
 // Says why the photos could not be put together, and what helps.

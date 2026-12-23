@@ -732,7 +732,7 @@ async function build(count) {
   const locked = ['build', 'clear', 'cameraFree', 'camera', 'files', 'second2', 'files2', 'resume2', 'demo'];
   for (const id of locked) $(id).disabled = true;
   const chosen = rounds.filter(usable);
-  const names = ['find', 'spots', 'compare', 'places', ...(chosen[0]?.kind === 'plate' ? ['plate'] : []), 'shape', ...($('deepen').checked ? ['depth'] : []), 'surface', 'save'];
+  const names = ['find', ...(chosen.every((r) => r.kind === 'plate') ? ['plate'] : ['spots', 'compare', 'places']), 'shape', ...($('deepen').checked ? ['depth'] : []), 'surface', 'save'];
   const before = count > 1 && making.interrupted();
   let stopped = false;
   halt = null;

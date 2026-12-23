@@ -9,6 +9,7 @@ import { cross, flip, invertSymmetric, minus, product, rotation, times, unit } f
 
 const ONE = [1, 0, 0, 0, 1, 0, 0, 0, 1];
 const PER_PHOTO = 700; // connected spots used
+const PATIENCE = 25000; // ms; then what has been found has to do
 const LEAST_ANGLE = 1.5 * (Math.PI / 180); // below this, distances are guesswork
 
 // Spots connected by matches, over all photos: [[photo, spot]]. One wrong match is
@@ -475,13 +476,15 @@ function attempt(photos, matches, limit, quick, hasty, tell) {
   }
   // Parts that do not reach each other photo by photo are laid together as a whole.
   const parts = [];
+  const start = performance.now();
+  const late = () => parts.length && performance.now() - start > PATIENCE;
   const refused = new Map(); // part: how large the main one was when they did not fit
   const enough = () => parts.length && parts[0].placed.length >= photos.length * 0.85;
   const add = (mapper) => {
     mapper.grow(tell, false);
     if (mapper.placed.length < 3) return;
     parts.push(mapper);
-    for (let again = true; again; ) {
+    for (let again = true; again && !late(); ) {
       again = false;
       parts.sort((p, q) => q.placed.length - p.placed.length || q.agreement() - p.agreement());
       for (const other of parts.slice(1)) {
@@ -500,7 +503,7 @@ function attempt(photos, matches, limit, quick, hasty, tell) {
     }
   };
   for (const { mapper } of begun) {
-    if (enough() || (hasty && parts.length && surprise(photos, parts[0].result()))) break;
+    if (enough() || late() || (hasty && parts.length && surprise(photos, parts[0].result()))) break;
     // Most is done, and this start would only lead to the same again.
     const [first] = parts;
     if (first?.placed.length >= photos.length * 0.4 && mapper.placed.every((k) => first.poses[k])) continue;
@@ -508,7 +511,7 @@ function attempt(photos, matches, limit, quick, hasty, tell) {
   }
   // Some more, begun with photos that belong nowhere yet.
   const tried = new Set(seeds);
-  for (let k = 0; k < 4 && parts.length && !enough(); k++) {
+  for (let k = 0; k < 4 && parts.length && !enough() && !late(); k++) {
     if (hasty && surprise(photos, parts[0].result())) break;
     const seed = starts.find((s) => !tried.has(s) && !parts.some((p) => p.poses[s.a] || p.poses[s.b]));
     if (!seed) break;

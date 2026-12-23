@@ -10,6 +10,7 @@ import { deepen, measure } from './depth.js';
 import { makeCrew } from './crew.js';
 import { FITS, arrange, findSpots } from './sfm/arrange.js';
 import { compare } from './sfm/match.js';
+import { marry, search, settle, suppose } from './sfm/looks.js';
 import { map } from './sfm/mapper.js';
 import { follow } from './sfm/live.js';
 import { toMesh } from './mesh.js';
@@ -25,6 +26,10 @@ export const work = {
   compare,
   map,
   spots: findSpots,
+  suppose,
+  settle,
+  search,
+  marry,
   follow,
   round: ({ round, options }, tell) => readRound(round, options, tell),
 };
@@ -116,7 +121,8 @@ async function build({ views, space, floor, body, cameras, upright, neighbours, 
   if (flat && options.flatBottom && floor === undefined) flatten(grid, cameras, false);
   if (flat && (options.flatTop || options.hollow)) flatten(grid, cameras, true);
   const whole = upright && options.hollow ? { ...grid, field: Float32Array.from(grid.field) } : null;
-  if (options.deepen) {
+  // Without any pattern photos cannot be compared; gloss would only tear holes.
+  if (options.deepen && !report.looks) {
     progress('depth', 0);
     await deepen(views, neighbours, grid, crew, (f) => progress('depth', f));
   }

@@ -339,104 +339,185 @@ function distance({ axis, heights, radii }, X, Y, Z) {
   return { y, r, wall, inside: Math.min(side, (k + 0.5) * pace, (heights.length - 0.5 - k) * pace) };
 }
 
-// A handle: something flat that stands out to one side, square to the surface. Looks
-// for the direction in which most photos show something next to the body. Returns
-// { c, s, field, wide, high, low, pace } (field: distance to its edge in cells), or null.
-function handle(body, views) {
+// A handle: a flat bow with a hole, square to the surface, joined to the body above and
+// below. Laid onto the plane it lies in, all photos agree about its colour, while behind
+// it and through its hole every photo shows something else. So it is found even where
+// the outlines miss it or have its hole filled. Where the colours do not tell (glass,
+// white on white) the outlines may. Returns { c, s, field, wide, high, low, pace,
+// thick } (field: distance to its edge in cells), or null.
+export function handle(body, views) {
   const { axis, heights, radii, shadows } = body;
   const most = Math.max(...radii);
-  const pace = most / 40;
-  const wide = 72; // cells outwards from the axis
   const low = heights[0];
-  const high = Math.ceil((heights.at(-1) - low) / pace);
   const wall = (y) => radii[Math.max(0, Math.min(radii.length - 1, Math.round((y - low) / (heights[1] - heights[0]))))];
+  const median = (list) => list.sort((a, b) => a - b)[list.length >> 1];
   const q = [0, 0, 0];
-  const look = (angle, every) => {
+
+  // What the photos show in the half plane at this angle.
+  const plane = (angle, fine, every = 1) => {
+    const pace = most / fine;
+    const wide = Math.round(2.4 * fine); // cells outwards from the axis
+    const high = Math.ceil((heights.at(-1) - low) / pace);
     const [c, s] = [Math.cos(angle), Math.sin(angle)];
+    const colour = new Float32Array(wide * high * 3);
+    const spread = new Float32Array(wide * high).fill(99); // 99: too few photos see it
     const share = new Float32Array(wide * high);
-    let sum = 0;
-    for (let j = 0; j < high; j += every) {
+    const edge = new Int16Array(high);
+    for (let j = 0; j < high; j++) {
       const y = low + (j + 0.5) * pace;
-      const from = wall(y);
-      for (let i = 0; i < wide; i += every) {
+      edge[j] = Math.ceil(wall(y) / pace + 0.02 * fine);
+      for (let i = edge[j]; i < wide; i++) {
         const r = (i + 0.5) * pace;
-        if (r < from + 0.03 * most) continue;
+        const seen = [[], [], []];
         let yes = 0;
-        let no = 0;
-        views.forEach((v, k) => {
+        for (let k = 0; k < views.length; k += every) {
+          const v = views[k];
           apply(v.P, axis.x + axis.a * y + r * c, y - r * (axis.a * c + axis.b * s), axis.z + axis.b * y + r * s, q);
           const [u, w] = [q[0] | 0, q[1] | 0];
-          if (!(q[2] > 0 && q[0] >= 0 && q[1] >= 0 && u < v.width && w < v.height)) return;
+          if (!(q[2] > 0 && q[0] >= 0 && q[1] >= 0 && u < v.width && w < v.height)) continue;
           const { on, w: sw, h: sh } = shadows[k];
-          if (on[Math.min(sh - 1, w >> 1) * sw + Math.min(sw - 1, u >> 1)]) return;
-          if ((v.clear ?? v.sdf)[w * v.width + u] > 0) yes++;
-          else no++;
-        });
-        if (yes < Math.max(3, 0.12 * views.length) || yes < 0.38 * (yes + no)) continue;
-        share[j * wide + i] = yes / (yes + no);
-        sum += share[j * wide + i];
+          if (on[Math.min(sh - 1, w >> 1) * sw + Math.min(sw - 1, u >> 1)]) continue;
+          const p = w * v.width + u;
+          for (let m = 0; m < 3; m++) seen[m].push(v.rgba[p * 4 + m]);
+          if ((v.clear ?? v.sdf)[p] > 0) yes++;
+        }
+        const count = seen[0].length;
+        if (count < Math.max(4, (0.2 * views.length) / every)) continue;
+        const o = j * wide + i;
+        share[o] = yes / count;
+        spread[o] = 0;
+        for (let m = 0; m < 3; m++) {
+          const middle = median(seen[m]);
+          colour[o * 3 + m] = middle;
+          spread[o] += median(seen[m].map((x) => Math.abs(x - middle))) / 3;
+        }
       }
     }
-    return { angle, c, s, share, sum };
+    return { angle, c, s, pace, fine, wide, high, colour, spread, share, edge };
   };
-  let best = null;
-  for (let k = 0; k < 48; k++) {
-    const now = look((k * Math.PI) / 24, 4);
-    if (!best || now.sum > best.sum) best = now;
-  }
-  if (!best.sum) return null;
-  const about = best.angle;
-  best = null;
-  for (let k = -3; k <= 3; k++) {
-    const now = look(about + (k * Math.PI) / 72, 2);
-    if (!best || now.sum > best.sum) best = now;
-  }
-  best = look(best.angle, 1);
-  // The largest piece; it has to stand out properly, or it is only inexact outlines.
-  const on = best.share.map((v) => (v > 0 ? 1 : 0));
-  const seen = new Uint8Array(on.length);
-  let piece = [];
-  for (let start = 0; start < on.length; start++) {
-    if (!on[start] || seen[start]) continue;
-    const part = [start];
-    seen[start] = 1;
-    for (let k = 0; k < part.length; k++) {
-      const p = part[k];
-      for (const o of [p - wide, p + wide, p % wide ? p - 1 : -1, (p + 1) % wide ? p + 1 : -1]) {
-        if (!on[o] || seen[o]) continue;
-        seen[o] = 1;
-        part.push(o);
+
+  // The best bow among the pieces of cells for which fits(cell) holds: { cells, value }.
+  const bow = ({ wide, high, edge, fine, spread }, fits, worth) => {
+    const seen = new Uint8Array(wide * high);
+    let best = null;
+    const near = 0.16 * fine;
+    for (let first = 0; first < seen.length; first++) {
+      if (seen[first] || first % wide < edge[(first / wide) | 0] || !fits(first)) continue;
+      const cells = [first];
+      seen[first] = 1;
+      let open = false; // goes on beyond what is looked at: background
+      for (let k = 0; k < cells.length; k++) {
+        const p = cells[k];
+        const i = p % wide;
+        const j = (p / wide) | 0;
+        if (i > wide - 3 || j < 1 || j > high - 2) open = true;
+        for (const o of [p - wide, p + wide, p - 1, p + 1]) {
+          if (o < 0 || o >= seen.length || seen[o] || Math.abs((o % wide) - i) > 1 || o % wide < edge[(o / wide) | 0] || !fits(o)) continue;
+          seen[o] = 1;
+          cells.push(o);
+        }
+      }
+      if (open || cells.length < 0.1 * fine * fine) continue;
+      // Per height: from where to where. Joined at the top and at the bottom, with a
+      // hole in between.
+      const from = new Int16Array(high).fill(wide);
+      const to = new Int16Array(high).fill(-1);
+      const count = new Int16Array(high);
+      for (const p of cells) {
+        const j = (p / wide) | 0;
+        from[j] = Math.min(from[j], p % wide);
+        to[j] = Math.max(to[j], p % wide);
+        count[j]++;
+      }
+      const rows = [...count.keys()].filter((j) => count[j]);
+      const joined = rows.filter((j) => from[j] - edge[j] <= near);
+      if (!joined.length) continue;
+      const [bottom, top] = [joined[0], joined.at(-1)];
+      let hole = 0;
+      let gap = 0;
+      let out = 0;
+      for (const j of rows) {
+        out = Math.max(out, to[j] - edge[j]);
+        if (j <= bottom || j >= top) continue;
+        // What no photo shows is not a hole.
+        let free = 0;
+        for (let i = edge[j]; i < from[j]; i++) if (spread[j * wide + i] < 99) free++;
+        hole += free;
+        if (free > near) gap++;
+      }
+      if (top - bottom < 0.7 * (rows.at(-1) - rows[0])) continue; // a scrap hanging down
+      if (gap < 0.14 * high || top - bottom < 0.25 * high || hole < 0.25 * cells.length || out < 0.2 * fine || out > 1.2 * fine) continue;
+      // A band, not a tangle of specks as patterned cloth gives.
+      const among = new Set(cells);
+      const inner = cells.filter((p) => [p - wide, p + wide, p - 1, p + 1].every((o) => among.has(o))).length;
+      if (inner < 0.4 * cells.length) continue;
+      // A bow is about equally thick all along, unlike what happens to stand behind.
+      if (cells.length > 0.75 * (cells.length + hole)) continue;
+      const value = cells.length * worth(cells);
+      if (!best || value > best.value) best = { cells, value };
+    }
+    return best;
+  };
+
+  const search = (map) => {
+    const { wide, high, colour, spread, share, edge } = map;
+    let best = null;
+    const take = (found) => found && (!best || found.value > best.value) && (best = found);
+    // By colour: every colour that much of the plane agrees about.
+    const kinds = new Map();
+    for (let j = 0; j < high; j++) {
+      for (let i = edge[j]; i < wide; i++) {
+        const o = j * wide + i;
+        if (spread[o] > 10) continue;
+        const key = [0, 1, 2].reduce((sum, m) => sum * 8 + (colour[o * 3 + m] >> 5), 0);
+        const kind = kinds.get(key) ?? [0, 0, 0, 0];
+        for (let m = 0; m < 3; m++) kind[m] += colour[o * 3 + m];
+        kind[3]++;
+        kinds.set(key, kind);
       }
     }
-    if (part.length > piece.length) piece = part;
-  }
-  let [out, bottom, top] = [0, high, 0];
-  let touches = 0;
-  const mask = new Uint8Array(on.length);
-  for (const p of piece) {
-    const [i, j] = [p % wide, (p / wide) | 0];
-    const gap = (i + 0.5) * pace - wall(low + (j + 0.5) * pace);
-    out = Math.max(out, gap);
-    if (gap < 0.12 * most) touches++;
-    bottom = Math.min(bottom, j);
-    top = Math.max(top, j);
-    mask[p] = 1;
-  }
-  if (out < 0.22 * most || touches < 2 || top - bottom < 0.35 * high || out > 1.1 * most) return null;
+    for (const kind of [...kinds.values()].sort((a, b) => b[3] - a[3]).slice(0, 10)) {
+      const [r, g, b] = kind.map((x) => x / kind[3]);
+      const off = (o) => Math.max(Math.abs(colour[o * 3] - r), Math.abs(colour[o * 3 + 1] - g), Math.abs(colour[o * 3 + 2] - b));
+      take(bow(map, (o) => spread[o] < 24 && off(o) < 42, (cells) => cells.reduce((sum, o) => sum + Math.max(0, 1 - spread[o] / 20), 0) / cells.length));
+    }
+    // By outlines.
+    for (const least of [0.4, 0.55, 0.7, 0.8, 0.9]) take(bow(map, (o) => share[o] >= least, (cells) => (0.6 * cells.reduce((sum, o) => sum + share[o], 0)) / cells.length));
+    return best && { ...map, ...best };
+  };
+
+  let best = null;
+  const better = (angle, fine, every) => {
+    const now = search(plane(angle, fine, every));
+    if (now && (!best || now.value > best.value)) best = now;
+  };
+  for (let k = 0; k < 60; k++) better((k * Math.PI) / 30, 24);
+  // A thin one, as on cups, slips through so coarse a net.
+  if (!best && heights.at(-1) - low < 3.2 * most) for (let k = 0; k < 90; k++) better((k * Math.PI) / 45, 36, Math.ceil(views.length / 20));
+  if (!best) return null;
+  const about = best.angle;
+  const rough = best;
+  best = null;
+  for (let k = -3; k <= 3; k++) better(about + (k * Math.PI) / 90, 48);
+  best ??= rough;
+  const { wide, high, edge, pace, fine, cells } = best;
+  const mask = new Uint8Array(wide * high);
+  for (const p of cells) mask[p] = 1;
   // Close the gap to the body.
   for (let j = 0; j < high; j++) {
-    const edge = wall(low + (j + 0.5) * pace) / pace;
     const near = mask.subarray(j * wide, (j + 1) * wide).findIndex((v) => v);
-    if (near >= 0 && near - edge < 0.12 * 40) for (let i = Math.max(0, Math.floor(edge) - 3); i < near; i++) mask[j * wide + i] = 1;
+    if (near >= 0 && near - edge[j] < 0.16 * fine) for (let i = Math.max(0, edge[j] - Math.round(0.08 * fine)); i < near; i++) mask[j * wide + i] = 1;
   }
-  return { ...best, field: signedDistance(mask, wide, high), wide, high, low, pace };
+  const field = signedDistance(mask, wide, high);
+  // As deep as the bow is broad, within reason.
+  const broad = Math.max(...field) * pace;
+  return { ...best, field, low, thick: Math.max(0.045 * most, Math.min(0.09 * most, broad)) };
 }
 
 // Fills a grid with the body and its handle, if it has one.
 export function shape(body, { field, size, origin, step }, views) {
   const [nx, ny, nz] = size;
   const grip = handle(body, views);
-  const thick = 0.085 * Math.max(...body.radii);
   const { axis } = body;
   for (let z = 0, i = 0; z < nz; z++) {
     for (let y = 0; y < ny; y++) {
@@ -453,14 +534,14 @@ export function shape(body, { field, size, origin, step }, views) {
           const v = (at.y - grip.low) / grip.pace;
           if (u > 0 && u < grip.wide - 1 && v > 0 && v < grip.high - 1) {
             const flat = sample(grip.field, grip.wide, grip.high, u, v) * grip.pace;
-            inside = Math.max(inside, Math.min(flat, thick - Math.abs(dx * grip.s - dz * grip.c)));
+            inside = Math.max(inside, Math.min(flat, grip.thick - Math.abs(dx * grip.s - dz * grip.c)));
           }
         }
         field[i] = Math.max(0, Math.min(1, 0.5 + inside / (2 * step)));
       }
     }
   }
-  return { handle: !!grip };
+  return { handle: grip && { angle: grip.angle, value: grip.value } };
 }
 
 // Does light pass through it? Then the colour just inside its edge follows the colour

@@ -10,6 +10,7 @@ const STEPS = {
   places: ['Blickwinkel jedes Fotos berechnen', 0.6, 3],
   slanted: ['Übrige Fotos genauer untersuchen', 0.35, 1],
   around: ['Zweiter Versuch mit der Umgebung', 0.8, 3],
+  looks: ['Form aus Umrissen und Farben ableiten', 1.6, 12],
   outlines: ['Umrisse mit allen Fotos prüfen', 0.4, 0],
   table: ['Standfläche suchen', 0.1, 2],
   plate: ['Drehung auf dem Teller berechnen', 0.5, 4],

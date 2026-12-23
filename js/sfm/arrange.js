@@ -7,6 +7,7 @@ import { detect, digest } from './features.js';
 import { candidates } from './match.js';
 import { between } from './pose.js';
 import { isRound, turnedBody } from '../round.js';
+import { byLooks } from './looks.js';
 import { repair } from './repair.js';
 import { coverage, focus, judgeOutlines, refocus, solidOf, vote } from './outlines.js';
 import { around as aroundIt, ground, offTable } from './ground.js';
@@ -178,6 +179,23 @@ export async function arrange(rounds, options, progress, crew) {
   // provided that was photographed from different sides too.
   let best = null;
   let most = 0;
+  const worth = (result) => (result ? result.views.length * result.fit ** 2 * Math.min(1, (result.report.spread ?? 0) / 90) : 0);
+  // Without any pattern: from outlines and colours alone.
+  let tried = false;
+  const imagined = async () => {
+    if (tried || !useful.every((p) => p.rgba)) return;
+    tried = true;
+    progress('looks', 0);
+    // The main camera of phones sees some 65 degrees.
+    const usual = useful.map((p) => ({ ...p, focal: p.known ? p.focal : Math.max(p.width, p.height) / 2 / Math.tan(32.5 * RAD) }));
+    const found = await byLooks(usual, crew, (f) => progress('looks', f));
+    const place = found && locate(useful, { poses: found.poses, error: 1.5, standing: [0, 1, 0] });
+    const result = place && scene(useful, photos.length, { points: [], error: 1.5, whole: false, standing: false }, place);
+    if (!result) return;
+    result.report.looks = true;
+    clues.placed = Math.max(clues.placed, result.views.length);
+    if (worth(result) > most) [best, most] = [result, worth(result)];
+  };
   const around = rounds.every((r) => !r.fixed) && useful.every((p) => p.rgba);
   for (const whole of around ? [false, true] : [false]) {
     // The second time all of this is one step.
@@ -197,6 +215,13 @@ export async function arrange(rounds, options, progress, crew) {
     place(0);
     clues.spots = Math.max(clues.spots, median(spots.map((o) => o.x.length)));
     clues.linked = Math.max(clues.linked, new Set(matches.flatMap((m) => [m.a, m.b])).size);
+    // Hardly anything around it moves from photo to photo? Then the object was turned
+    // and not walked around, and its surroundings only mislead.
+    const firm = matches.filter((m) => m.b - m.a > 2 && m.pairs.length >= 40).map(({ R }) => Math.acos(Math.max(-1, Math.min(1, (R[0] + R[4] + R[8] - 1) / 2))));
+    if (whole && firm.length > useful.length && firm.filter((a) => a < 4 * RAD).length > 0.26 * firm.length) {
+      await imagined();
+      if (best?.report.looks && best.fit > 0.75 && best.views.length >= Math.max(8, useful.length * 0.35)) return { scene: best, clues };
+    }
     // Photo files often tell the focal length. If not: try several.
     const bare = (list) => list.map(({ x, y, focal, cx, cy, group, loose }) => ({ x, y, focal, cx, cy, group, loose }));
     const own = bare(seen);
@@ -281,8 +306,7 @@ export async function arrange(rounds, options, progress, crew) {
       const result = place && scene(useful, photos.length, { ...found, whole, standing }, place);
       clues.placed = Math.max(clues.placed, found.placed);
       const spread = result?.report.spread ?? 0;
-      const value = result ? result.views.length * result.fit ** 2 * Math.min(1, spread / 90) : 0;
-      if (value > most) [best, most] = [result, value];
+      if (worth(result) > most) [best, most] = [result, worth(result)];
       // Seen from one side only? Perhaps the surroundings know better.
       if (!whole && around && spread < 60) continue;
       if (best && best.fit > FITS && best.views.length >= useful.length * 0.7) return { scene: best, clues };
@@ -290,12 +314,13 @@ export async function arrange(rounds, options, progress, crew) {
       if (standing && found.placed >= useful.length * 0.85) return { scene: best, clues };
     }
   }
+  if (!best || best.fit < FITS || best.views.length < useful.length * 0.6 || best.report.spread < 50) await imagined();
   return { scene: best, clues };
 }
 
 // Brings the cameras into handy coordinates: object at the origin, Y up, typical
 // distance 1.
-function locate(photos, { poses, error }) {
+function locate(photos, { poses, error, standing = null }) {
   let views = photos.flatMap((photo, i) => (poses[i] ? [{ ...photo, ...poses[i] }] : []));
   const found = focus(views);
   if (!found) return null;
@@ -308,7 +333,7 @@ function locate(photos, { poses, error }) {
   // Upright as in most photos; if they show it every way up, as in the first one.
   const mean = [0, 1, 2].map((k) => views.reduce((s, v) => s - v.R[3 + k], 0) / views.length);
   const upright = Math.hypot(...mean) > 0.55;
-  const up = unit(upright ? uprightOf(views) : views[0].R.slice(3, 6).map((v) => -v));
+  const up = standing ?? unit(upright ? uprightOf(views) : views[0].R.slice(3, 6).map((v) => -v));
   const towards = views[0].R.slice(6, 9).map((v) => -v);
   const right = unit(cross(up, towards));
   const Q = [...right, ...up, ...cross(right, up)];
@@ -320,7 +345,7 @@ function locate(photos, { poses, error }) {
 
   const radius = median(views.filter((v) => v.trusted).map((v) => (Math.hypot(v.box.x1 - v.box.x0, v.box.y1 - v.box.y0) / 2 / v.focal) * v.t[2])) * 1.6;
   const ball = { min: [-radius, -radius, -radius], max: [radius, radius, radius] };
-  return { views, ball, upright, into: (X) => times(Q, minus(X, middle)).map((x) => x * scale), back: (Y) => times(flip(Q), Y).map((y, k) => y / scale + middle[k]) };
+  return { views, ball, upright: upright || !!standing, into: (X) => times(Q, minus(X, middle)).map((x) => x * scale), back: (Y) => times(flip(Q), Y).map((y, k) => y / scale + middle[k]) };
 }
 
 // The largest connected part of an outline.

@@ -17,7 +17,8 @@ const mug = (x, y, z) => {
   if (Math.hypot(x, z) < wall(y)) return true;
   const [c, s] = [Math.cos(grip.angle), Math.sin(grip.angle)];
   const r = x * c + z * s;
-  return y > grip.from && y < grip.to && Math.abs(x * s - z * c) < 0.012 && r > 0 && r < wall(y) + grip.out;
+  if (y < grip.from || y > grip.to || Math.abs(x * s - z * c) > 0.012 || r < 0 || r > wall(y) + grip.out) return false;
+  return y < grip.from + 0.022 || y > grip.to - 0.022 || r > wall(y) + grip.out - 0.022; // a bow, not a plate
 };
 const box = (x, y, z) => Math.abs(x) < 0.15 && Math.abs(z) < 0.07 && y > low && y < high;
 
@@ -66,7 +67,7 @@ const value = ({ field }, x, y, z) => field[[z, y, x].reduce((sum, c) => sum * s
 const solid = grid();
 assert.ok(shape(body, solid, views).handle, 'handle not found');
 const at = (r, angle) => [r * Math.cos(angle), 0, r * Math.sin(angle)];
-assert.ok(value(solid, ...at(wall(0) + 0.05, grip.angle)) > 0.5, 'handle missing');
+assert.ok(value(solid, ...at(wall(0) + 0.064, grip.angle)) > 0.5, 'handle missing');
 for (const off of [1.5, 3, 4.5]) assert.ok(value(solid, ...at(wall(0) + 0.03, grip.angle + off)) < 0.5, 'something sticks out where nothing is');
 empty(body, solid);
 assert.ok(value(solid, 0, 0.05, 0) < 0.5, 'inside not empty');

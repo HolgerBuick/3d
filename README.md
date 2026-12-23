@@ -60,7 +60,9 @@ zu einer anderen App beendet, macht sie beim nächsten Öffnen dort weiter.
 - Vertiefungen misst die App, indem sie benachbarte Fotos vergleicht. Dafür müssen
   sie gemustert und auf mehreren Fotos gut zu sehen sein. Sonst werden sie ausgefüllt.
   Bei „Innen hohl“ ist die Wandstärke geschätzt, nicht gemessen.
-- Einfarbige Dinge ohne Muster gelingen in der Hand nicht. Entweder auf dem Teller
+- Dinge ohne Muster setzt die App nach Umriss und Farbflächen zusammen. Das gelingt bei
+  kantigen Dingen mit zwei oder mehr Farben gut, dauert aber einige Minuten, und
+  Vertiefungen fehlen. Ganz einfarbig oder fast gleich von allen Seiten: besser auf dem Teller
   aufnehmen, oder auf eine Zeitung stellen und darum herumgehen.
 - Glas und Glänzendes gelingt, wenn es rund ist (Gläser, Flaschen, Dosen, Schüsseln) und
   auf etwas Gemustertem steht. Die App erkennt die runde Form an den Umrissen und
@@ -89,7 +91,7 @@ Plain JavaScript without a build step. Serve the folder with any web server, e.g
 | `js/live.js`, `js/sfm/live.js` | While pictures are taken: do they fit together, is there enough pattern |
 | `js/report.js` | One picture of all photos and what was recognised, to find out what went wrong |
 | `js/reconstruct.js`, `js/worker.js`, `js/crew.js` | The way from photos to model; spreading the work over processor cores |
-| `js/sfm/` | Free photos: structure from motion (`features` SIFT, `match`, `pose` minimal solvers, `mapper` incremental mapping, `adjust` bundle adjustment, `outlines` has wrongly recognised photos looked at again once the cameras are known, `ground` finds the table, `arrange` puts it together) |
+| `js/sfm/` | Free photos: structure from motion (`features` SIFT, `match`, `pose` minimal solvers, `mapper` incremental mapping, `adjust` bundle adjustment, `outlines` has wrongly recognised photos looked at again once the cameras are known, `ground` finds the table, `looks` finds the cameras of plain things from outlines and areas of colour, after BARF and Plenoxels, `arrange` puts it together) |
 | `js/turntable.js` | Photos on a plate: camera positions from outlines alone |
 | `js/calibrate.js` | Finds camera tilt, axis and turning angles from the outlines |
 | `js/pattern.js` | Refines the angles by following the surface pattern |
@@ -109,7 +111,7 @@ collection. They are not part of this repository.
 When adding a file, also list it in `sw.js` and raise the cache number there.
 
 Test (needs Playwright with Chromium): `node test/e2e.mjs`.
-Free photos: `node test/free.mjs [picture.png] [plain | number of motifs]` (fewer motifs are harder). What people see meanwhile: `node test/making.mjs`. Automatic pictures and video: `node test/film.mjs camera|file` (`camera picture.png poor`: is there a warning in time?). A sliding plate: `node test/slip.mjs`. Hollows (Node only): `node test/depth.mjs`. Being closed midway: `node test/resume.mjs`. Round, shiny and clear things (Node only): `node test/round.mjs`. Bad input (Node only): `node test/robust.mjs`
+Free photos: `node test/free.mjs [picture.png] [plain | number of motifs]` (fewer motifs are harder). What people see meanwhile: `node test/making.mjs`. Automatic pictures and video: `node test/film.mjs camera|file` (`camera picture.png poor`: is there a warning in time?). A sliding plate: `node test/slip.mjs`. Hollows (Node only): `node test/depth.mjs`. Being closed midway: `node test/resume.mjs`. Round, shiny and clear things (Node only): `node test/round.mjs`. Plain things without a pattern (Node only): `node test/looks.mjs`. Bad input (Node only): `node test/robust.mjs`
 
 [three.js](https://threejs.org) is included in `vendor/` under the MIT licence,
 [MediaPipe](https://github.com/google-ai-edge/mediapipe) Tasks Vision 0.10.14 with its

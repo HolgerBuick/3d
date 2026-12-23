@@ -7,6 +7,9 @@
 // camera-to-axis distance, because photos carry no scale. Object coordinates
 // have their origin on that axis, at the height where the middle of the picture
 // meets it.
+//
+// A photo's place on the turntable is [sine, cosine, slipX, slipZ]: its angle and
+// how far the plate has slid across the table, sideways and towards the camera.
 const RAD = Math.PI / 180;
 
 export function makeCamera({ width, height, fovLong, elevation, axisU, roll = 0 }) {
@@ -26,13 +29,12 @@ export function makeCamera({ width, height, fovLong, elevation, axisU, roll = 0 
   return cam;
 }
 
-// Object point (x, y, z) seen in the photo whose turntable angle has sine s and
-// cosine c. Positive angles are counter-clockwise seen from above.
+// Object point (x, y, z) seen in the photo with the given place. Positive angles are counter-clockwise seen from above.
 // Writes pixel position and depth into out[0..2].
-export function project(cam, s, c, x, y, z, out) {
-  const wx = c * x + s * z + cam.axisX;
+export function project(cam, [s, c, slipX = 0, slipZ = 0], x, y, z, out) {
+  const wx = c * x + s * z + cam.axisX + slipX;
   const wy = y + cam.originY;
-  const wz = -s * x + c * z - 1;
+  const wz = -s * x + c * z - 1 + slipZ;
   const depth = -cam.sin * wy - cam.cos * wz;
   const du = (cam.focal * wx) / depth;
   const dv = (cam.focal * (cam.sin * wz - cam.cos * wy)) / depth;
@@ -78,10 +80,10 @@ export function fromFirst({ scale, phi, shift }, [x, y, z]) {
   return [c * dx - s * dz, (y - shift[1]) / scale, s * dx + c * dz];
 }
 
-export function photoMatrix(cam, [s, c], pose = SAME) {
+export function photoMatrix(cam, place, pose = SAME) {
   const out = [0, 0, 0];
   const at = (point) => {
-    project(cam, s, c, ...fromFirst(pose, point), out);
+    project(cam, place, ...fromFirst(pose, point), out);
     return [out[0] * out[2], out[1] * out[2], out[2]];
   };
   const zero = at([0, 0, 0]);
@@ -103,4 +105,13 @@ export function apply(P, x, y, z, out) {
   return out;
 }
 
-export const eyePosition = (cam, [s, c]) => [-c * cam.axisX - s, -cam.originY, -s * cam.axisX + c];
+export function eyePosition(cam, place) {
+  return onRay(cam, place, [0, 0], 0);
+}
+
+// Object coordinates of the point at distance t along a ray() of a photo.
+export function onRay(cam, [s, c, slipX = 0, slipZ = 0], direction, t) {
+  const wx = direction[0] * t - cam.axisX - slipX;
+  const wz = 1 - t - slipZ;
+  return [c * wx - s * wz, direction[1] * t - cam.originY, s * wx + c * wz];
+}

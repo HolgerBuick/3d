@@ -371,7 +371,9 @@ export async function combine(read, options, progress = () => {}, helpers = []) 
   if (extra) {
     for (const round of read) if (options.flatBottom) flatten(round.grid, [round.camera], false);
     second = align(main, extra, (f) => progress('Die zweite Runde wird eingepasst', 0.5 + 0.12 * f));
-    second.used = second.error < 4;
+    // Slips give so much freedom that outlines alone can be made to fit anything.
+    const slipping = read.some((r) => r.setup.parameters.slips);
+    second.used = second.error < 4 && !(slipping && second.likeness < 0.5);
     if (second.used) {
       const { pose, error, cam, trig } = second;
       extra.views.forEach((v, i) => {

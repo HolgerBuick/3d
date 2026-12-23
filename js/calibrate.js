@@ -5,10 +5,11 @@
 // touch the object, so somewhere along it there is a point that lies inside the
 // outlines of all other photos. How far this is violated, in pixels, is the
 // error that gets minimised.
-import { makeCamera, photoMatrix, ray } from './geometry.js';
+import { makeCamera, onRay, photoMatrix, ray } from './geometry.js';
 
 const CAP = 10; // pixels; a hopeless ray counts no more than this
 const RAYS = 32; // per photo
+const SLIPPING = 0.5; // pixels; larger errors: the plate probably slid about
 
 // Signed distance to the outline in pixels, positive inside (3-4 chamfer).
 export function signedDistance(mask, width, height) {
@@ -111,18 +112,13 @@ export function calibrate(views, box, hint, progress = () => {}, known = null) {
   const viewError = ({ cam, trig, P }, i, half, every) => {
     const points = outlines[i];
     if (!points.length) return CAP;
-    const [si, ci] = trig[i];
     let total = 0;
     let count = 0;
     for (let k = 0; k < points.length; k += every) {
       ray(cam, points[k][0], points[k][1], direction);
       let best = -CAP;
       const test = (t) => {
-        const wx = direction[0] * t - cam.axisX;
-        const wy = direction[1] * t - cam.originY;
-        const wz = 1 - t;
-        const x = ci * wx - si * wz;
-        const z = si * wx + ci * wz;
+        const [x, wy, z] = onRay(cam, trig[i], direction, t);
         // The photo that rejected the previous point often rejects this one too.
         let low = 0;
         for (let step = 0; step < n; step++) {
@@ -170,7 +166,7 @@ export function calibrate(views, box, hint, progress = () => {}, known = null) {
 
   const setup = (p) => {
     const cam = makeCamera({ width, height, ...p });
-    const trig = anglesOf(p).map((a) => [Math.sin(a), Math.cos(a)]);
+    const trig = anglesOf(p).map((a, i) => [Math.sin(a), Math.cos(a), ...(p.slips?.[i] ?? [0, 0])]);
     return { cam, trig, P: trig.map((t) => photoMatrix(cam, t)) };
   };
   const prior = (p) =>
@@ -258,6 +254,38 @@ export function calibrate(views, box, hint, progress = () => {}, known = null) {
     return p;
   };
 
+  // A plate turned by hand slides about as well. Finds for every photo how far,
+  // again judged by all photos together. steps in units of the object's size.
+  const polishSlips = (p, step, rounds, every) => {
+    const size = reach(p);
+    const cost = (slips) => slips.reduce((s, [x, z]) => s + 0.02 * ((x * x + z * z) / (0.1 * size) ** 2), 0) / n;
+    p = { ...p, slips: p.slips ?? Array.from({ length: n }, () => [0, 0]) };
+    let best = error(p, every) + cost(p.slips);
+    for (let r = 0; r < rounds; r++) {
+      let improved = 0;
+      for (let k = 0; k < n; k++) {
+        const i = (k * jump) % n;
+        for (const axis of [0, 1]) {
+          for (const sign of [1, -1]) {
+            const slips = p.slips.map((s) => [...s]);
+            slips[i][axis] += sign * step * size * (axis ? 2 : 1);
+            const next = { ...p, slips };
+            const extra = cost(slips);
+            const e = error(next, every, best - 1e-5 - extra, i) + extra;
+            if (e < best - 1e-5) {
+              best = e;
+              p = next;
+              improved++;
+              break;
+            }
+          }
+        }
+      }
+      if (improved < n / 3) step /= 2;
+    }
+    return p;
+  };
+
   const finish = (p) => {
     const now = setup(p);
     const half = reach(p);
@@ -290,6 +318,13 @@ export function calibrate(views, box, hint, progress = () => {}, known = null) {
     if (error(even) < error(p)) p = even;
     p = polishAngles(p, spacing * 0.04, 5, 2, progress, turns);
     p = refineGlobal(p, { elevation: 0.5, axisU: 0.5, roll: 0.2, fovLong: 1 }, 3);
+    if (p.slips) {
+      for (let r = 0; r < 3; r++) {
+        p = polishSlips(p, 0.02 / (r + 1), 3, 2);
+        p = polishAngles(p, (spacing * 0.05) / (r + 1), 2, 2, () => {}, turns);
+        p = refineGlobal(p, { elevation: 1 / (r + 1), axisU: 0.5, roll: 0.2, fovLong: 1 }, 3);
+      }
+    }
     return finish(p);
   }
 
@@ -309,5 +344,12 @@ export function calibrate(views, box, hint, progress = () => {}, known = null) {
   p = refineGlobal(p, { elevation: 1.5, axisU: 1.5, roll: 0.4, span: 0.01, fovLong: 2 }, 5);
   p = polishAngles(p, spacing * 0.1, 6, 2, (f) => progress(0.6 + 0.4 * f));
   p = refineGlobal(p, { elevation: 0.5, axisU: 0.5, roll: 0.2, fovLong: 1 }, 3);
+  if (!known && error(p, 1) > SLIPPING) {
+    for (let r = 0; r < 4; r++) {
+      p = polishSlips(p, 0.06 / (r + 1), 4, 2);
+      p = polishAngles(p, (spacing * 0.15) / (r + 1), 2, 2, () => {});
+      p = refineGlobal(p, { elevation: 2 / (r + 1), axisU: 1, roll: 0.4, fovLong: 1 }, 3);
+    }
+  }
   return finish(p);
 }

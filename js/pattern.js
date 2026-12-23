@@ -73,8 +73,8 @@ export function measureTurns(views, { cam, trig, parameters: { direction } }, sh
   const angles = trig.map(([s, c]) => Math.atan2(s, c));
   const skip = Math.max(1, Math.floor(positions.length / 3 / 5000)) * 3;
   const q = [0, 0, 0];
-  const look = (image, s, c, v) => {
-    project(cam, s, c, positions[v], positions[v + 1], positions[v + 2], q);
+  const look = (image, place, v) => {
+    project(cam, place, positions[v], positions[v + 1], positions[v + 2], q);
     const x = q[0] - 0.5;
     const y = q[1] - 0.5;
     const xi = x | 0;
@@ -117,17 +117,17 @@ export function measureTurns(views, { cam, trig, parameters: { direction } }, sh
     expected -= 2 * Math.PI * Math.round(expected / (2 * Math.PI));
     const here = visibleAt(angles[i]);
     const points = picked.map((v, k) => (here[k] ? k : -1)).filter((k) => k >= 0);
-    const first = images[i].map((image) => points.map((k) => look(image, trig[i][0], trig[i][1], picked[k])));
+    const first = images[i].map((image) => points.map((k) => look(image, trig[i], picked[k])));
     // Fine detail gives precision. The blurred layer ignores small repeating
     // patterns, which would fit equally well one repeat further on.
-    const matchLayer = (layer, s, c, there) => {
+    const matchLayer = (layer, place, there) => {
       let count = 0;
       let ab = 0;
       let aa = 0;
       let bb = 0;
       points.forEach((point, k) => {
         if (!there[point]) return;
-        const b = look(images[j][layer], s, c, picked[point]);
+        const b = look(images[j][layer], place, picked[point]);
         count++;
         ab += first[layer][k] * b;
         aa += first[layer][k] ** 2;
@@ -137,10 +137,9 @@ export function measureTurns(views, { cam, trig, parameters: { direction } }, sh
       return ab / (Math.sqrt(aa * bb) + 4 * count + 1);
     };
     const match = (turn) => {
-      const s = Math.sin(angles[i] + turn);
-      const c = Math.cos(angles[i] + turn);
+      const place = [Math.sin(angles[i] + turn), Math.cos(angles[i] + turn), trig[j][2], trig[j][3]];
       const there = visibleAt(angles[i] + turn);
-      return (matchLayer(0, s, c, there) + 2 * matchLayer(1, s, c, there)) / 3;
+      return (matchLayer(0, place, there) + 2 * matchLayer(1, place, there)) / 3;
     };
     const step = Math.min(0.012, (2 * Math.PI) / n / 20);
     // Search around an even step: the outline's estimate may be far off.

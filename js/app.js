@@ -644,11 +644,12 @@ function compute(input, options) {
   });
 }
 
-function describe({ error, dropped, second }, clipped) {
+function describe({ error, dropped, second, rounds: found }, clipped) {
   const notes = [];
   if (error < 1) notes.push('✓ Die Fotos passen sehr gut zusammen.');
   else if (error < 2.2) notes.push('Die Fotos passen einigermaßen zusammen.');
   else notes.push('Die Fotos passen schlecht zusammen. Wahrscheinlich hat sich das Handy bewegt. Es muss fest stehen, nur der Gegenstand wird gedreht. Prüfe auch die Umrisse.');
+  if (error < 2.2 && found.some(({ slips = [] }) => slips.filter(([x, z]) => Math.hypot(x, z) > 0.008).length > slips.length / 3)) notes.push('Der Gegenstand ist beim Drehen etwas verrutscht. Das wurde ausgeglichen.');
   if (second && !second.used) notes.push('Die Runde von oben ließ sich nicht einpassen und wurde weggelassen.');
   if (dropped.length) notes.push(`Nicht benutzt, weil unpassend: Foto ${dropped.join(', ')}.`);
   if (clipped) notes.push(`Auf ${clipped} Fotos berührt der Umriss den Bildrand; dort kann etwas fehlen.`);

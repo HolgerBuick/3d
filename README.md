@@ -28,7 +28,8 @@ Finger drehen kann. Alles wird auf dem Handy berechnet, Fotos werden nie hochgel
    Video, das jeder ohne die App ansehen kann.
 
 Eine kleine KI auf dem Handy erkennt den Gegenstand. Sie wird beim ersten Mal geladen
-(16 MB) und funktioniert danach auch ohne Internet. Kameraneigung, Drehrichtung und ungleiche Drehschritte findet die App selbst heraus.
+(16 MB) und funktioniert danach auch ohne Internet. Auch wenn der Teller beim Drehen etwas
+verrutscht, gleicht die App das aus. Kameraneigung, Drehrichtung und ungleiche Drehschritte findet die App selbst heraus.
 
 Fotos und Einstellungen werden laufend auf dem Handy gesichert. Wird die App beim Wechsel
 zu einer anderen App beendet, macht sie beim nächsten Öffnen dort weiter.
@@ -69,7 +70,7 @@ Plain JavaScript without a build step. Serve the folder with any web server, e.g
 When adding a file, also list it in `sw.js` and raise the cache number there.
 
 Test (needs Playwright with Chromium): `node test/e2e.mjs`.
-Hollows (Node only): `node test/depth.mjs`. Being closed midway: `node test/resume.mjs`. Bad input (Node only): `node test/robust.mjs`
+A sliding plate: `node test/slip.mjs`. Hollows (Node only): `node test/depth.mjs`. Being closed midway: `node test/resume.mjs`. Bad input (Node only): `node test/robust.mjs`
 
 [three.js](https://threejs.org) is included in `vendor/` under the MIT licence,
 [MediaPipe](https://github.com/google-ai-edge/mediapipe) Tasks Vision 0.10.14 with its

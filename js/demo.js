@@ -51,7 +51,8 @@ function mug() {
 
 // Two rounds: one from the side, one from further up. In between the mug was put
 // down again, slightly off centre and turned.
-export function demoPhotos({ counts = [24, 16], width = 960, height = 1280 } = {}) {
+// slip: how far the plate slides about, in camera distances (for tests).
+export function demoPhotos({ counts = [24, 16], width = 960, height = 1280, slip = 0 } = {}) {
   const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
   renderer.setSize(width, height, false);
   const fovLong = 37;
@@ -88,6 +89,8 @@ export function demoPhotos({ counts = [24, 16], width = 960, height = 1280 } = {
     for (let i = 0; i < counts[r]; i++) {
       const uneven = 0.3 * Math.sin(i * 2.4) + 0.12 * Math.sin(i * 5.1);
       table.rotation.y = start + (2 * Math.PI * (i + uneven)) / counts[r];
+      const slide = (a, b) => slip * distance * (0.6 * Math.sin(i * a + r) + 0.4 * Math.sin(i * b + 2));
+      table.position.set(aim + slide(1.9, 4.3), view.originY * distance, -distance + slide(2.7, 0.9));
       photos.push(shoot());
     }
     return { photos, background, fovLong };

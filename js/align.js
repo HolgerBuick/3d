@@ -1,7 +1,7 @@
 // Fits a second round of photos, taken from another height, to the first one.
 // Phone and object may both have been moved in between; only "upright" stays.
 // Unknown are size ratio, turn, height and sideways shift.
-import { apply, eyePosition, fromFirst, makeCamera, photoMatrix, project, ray, toFirst } from './geometry.js';
+import { apply, eyePosition, fromFirst, makeCamera, onRay, photoMatrix, project, ray, toFirst } from './geometry.js';
 import { outlinePoints, sample } from './calibrate.js';
 
 const CAP = 12; // pixels
@@ -16,20 +16,16 @@ function sightLines(round, photos, perPhoto) {
   for (let k = 0; k < photos; k++) {
     const i = Math.floor((k * views.length) / photos);
     const points = outlinePoints(views[i].mask, views[i].width, views[i].height);
-    const [s, c] = trig[i];
     for (let m = 0; m < perPhoto; m++) {
       const point = points[Math.floor(((m + 0.5) * points.length) / perPhoto)];
       ray(cam, point[0], point[1], direction);
       const line = [];
       for (let q = -24; q <= 24; q++) {
         const t = 1 + (q / 24) * half;
-        const wx = direction[0] * t - cam.axisX;
-        const wy = direction[1] * t - cam.originY;
-        const wz = 1 - t;
-        const p = [c * wx - s * wz, wy, s * wx + c * wz];
+        const p = onRay(cam, trig[i], direction, t);
         let low = 0;
         for (let j = 0; j < views.length && low > -3; j++) {
-          project(cam, trig[j][0], trig[j][1], ...p, out);
+          project(cam, trig[j], ...p, out);
           low = Math.min(low, sample(views[j].sdf, views[j].width, views[j].height, out[0], out[1]));
         }
         if (low > -3) line.push(p);
@@ -178,15 +174,13 @@ function settle(first, second, pose, { points, coloursA, looksB, matricesA }, pr
   const cameraOf = (g) => makeCamera({ width, height, elevation: g[0], fovLong: g[1], axisU: g[2], roll: g[3] });
   const poseOf = (g) => ({ scale: g[4], phi: g[5], shift: [g[6], g[7], g[8]] });
 
-  const outlineError = (cam, [s, c], at, i) => {
+  const outlineError = (cam, place, at, i) => {
     let total = 0;
     for (const point of outlines[i]) {
       ray(cam, point[0], point[1], direction);
       let best = -CAP;
       const test = (t) => {
-        const wx = direction[0] * t - cam.axisX;
-        const wz = 1 - t;
-        const p = toFirst(at, [c * wx - s * wz, direction[1] * t - cam.originY, s * wx + c * wz]);
+        const p = toFirst(at, onRay(cam, place, direction, t));
         let low = 0;
         for (let j = 0; j < matricesA.length && low > best; j++) {
           apply(matricesA[j], p[0], p[1], p[2], out);
@@ -222,12 +216,15 @@ function settle(first, second, pose, { points, coloursA, looksB, matricesA }, pr
     });
     return 1 - likeness(coloursA, seen);
   };
+  const placeOf = (angle, i) => [Math.sin(angle), Math.cos(angle), ...slips[i]];
   const photoError = (g, cam, angle, i) => {
-    const t = [Math.sin(angle), Math.cos(angle)];
+    const t = placeOf(angle, i);
     const at = poseOf(g);
     return outlineError(cam, t, at, i) + 3 * colourError(cam, t, at, i);
   };
 
+  const slips = setup.trig.map(([, , x = 0, z = 0]) => [x, z]);
+  const slipping = slips.some(([x, z]) => x || z);
   let angles = setup.trig.map(([s, c]) => Math.atan2(s, c));
   let g = [parameters.elevation, parameters.fovLong, parameters.axisU, parameters.roll, pose.scale, pose.phi, ...pose.shift];
   const starting = [...g];
@@ -240,6 +237,7 @@ function settle(first, second, pose, { points, coloursA, looksB, matricesA }, pr
   const size = second.half;
   let steps = [1.5, 1.5, 1.5, 0.4, 0.03, 0.02, 0.05 * size, 0.05 * size, 0.05 * size];
   let turn = (2 * Math.PI) / views.length / 14;
+  let slide = 0.03 * size;
   const ROUNDS = 6;
   for (let r = 0; r < ROUNDS; r++) {
     const cam = cameraOf(g);
@@ -256,6 +254,22 @@ function settle(first, second, pose, { points, coloursA, looksB, matricesA }, pr
       }
       return found;
     });
+    if (slipping) {
+      angles.forEach((a, i) => {
+        let best = photoError(g, cam, a, i);
+        for (let pass = 0; pass < 3; pass++) {
+          for (const k of [0, 1]) {
+            for (const sign of [1, -1]) {
+              slips[i][k] += (sign * slide) / (pass + 1);
+              const e = photoError(g, cam, a, i);
+              if (e < best - 1e-5) best = e;
+              else slips[i][k] -= (sign * slide) / (pass + 1);
+            }
+          }
+        }
+      });
+      slide /= 1.6;
+    }
     turn /= 1.8;
     let best = total(g);
     for (let pass = 0; pass < 2; pass++) {
@@ -276,7 +290,7 @@ function settle(first, second, pose, { points, coloursA, looksB, matricesA }, pr
     progress((r + 1) / ROUNDS);
   }
   const cam = cameraOf(g);
-  const trig = angles.map((a) => [Math.sin(a), Math.cos(a)]);
+  const trig = angles.map(placeOf);
   const at = poseOf(g);
   const mean = (f) => views.reduce((s, _, i) => s + f(cam, trig[i], at, i), 0) / views.length;
   return {

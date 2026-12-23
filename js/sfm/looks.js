@@ -336,8 +336,8 @@ function toneOf(views) {
   return sum.slice(0, 3).map((x) => x / sum[3]);
 }
 
-// Tries one supposition about photos taken one after the other. Can run elsewhere.
-export const suppose = ({ views, height, turn, steps }) => settle({ fog: fog(16, toneOf(views)), views, poses: onTable(views, height * RAD, turn * RAD), steps, samples: 24 });
+// One supposition about photos taken one after the other, for settle() to try.
+export const suppose = ({ views, height, turn, steps }) => ({ fog: fog(16, toneOf(views)), views, poses: onTable(views, height * RAD, turn * RAD), steps, samples: 24, wait: 15, pace: 0.02 });
 
 // ---------- Any other photo ----------
 
@@ -472,7 +472,7 @@ export async function byLooks(photos, crew, tell = () => {}, log = () => {}) {
   const begin = async (rows, say) => {
     const tries = rows.flatMap((row) => [30, 55].flatMap((height) => [-40, -24, -11, 11, 24, 40].map((turn) => ({ row, height, turn }))));
     const part = (row) => row.map((i) => views[i]);
-    const quick = await crew.run('suppose', tries.map((o) => ({ height: o.height, turn: o.turn, views: part(o.row), steps: 60 })), (f) => say(0.6 * f));
+    const quick = await crew.run('settle', tries.map((o) => suppose({ height: o.height, turn: o.turn, views: part(o.row), steps: 60 })), (f) => say(0.6 * f));
     const order = tries.map((o, k) => ({ ...o, ...quick[k] })).sort((p, q) => mean(p.errors) - mean(q.errors)).slice(0, 8);
     const longer = (await crew.run('settle', order.map((o) => ({ fog: o.fog, views: part(o.row), poses: o.poses, steps: 110, samples: 24, wait: 0 })), (f) => say(0.6 + 0.4 * f))).map((r, k) => ({ ...order[k], ...r }));
     longer.sort((p, q) => mean(p.errors) - mean(q.errors));

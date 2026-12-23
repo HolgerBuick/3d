@@ -1,5 +1,6 @@
 import { makeCrew } from './crew.js';
 import { reconstruct, work } from './reconstruct.js';
+import { withChip } from './sfm/gpu.js';
 
 let common = {}; // what several jobs in a row need
 
@@ -35,6 +36,7 @@ self.onmessage = async ({ data: { name, job, shared, rounds, options, answer, fa
     return;
   }
   let crew = null;
+  let chip = null; // how the graphics chip did, for the report
   try {
     if (name) {
       if (shared) common = shared;
@@ -43,13 +45,16 @@ self.onmessage = async ({ data: { name, job, shared, rounds, options, answer, fa
     }
     const spawn = self.Worker && (() => new Worker(new URL('./worker.js', import.meta.url), { type: 'module' }));
     crew = makeCrew(work, spawn, options.helpers);
-    const model = await reconstruct(rounds, options.again ? { ...options, again } : options, (step, part) => self.postMessage({ step, part }), crew);
+    const quick = withChip(crew, (found) => (chip = found));
+    const model = await reconstruct(rounds, options.again ? { ...options, again } : options, (step, part) => self.postMessage({ step, part }), quick);
+    quick.close();
+    if (chip) model.report.chip = chip;
     self.postMessage({ model }, [
       model.positions.buffer, model.normals.buffer, model.uvs.buffer, model.indices.buffer, model.atlas.rgba.buffer,
     ]);
   } catch (error) {
     // own: a message meant for people, not a breakdown.
-    self.postMessage({ error: error.message, own: error.own ?? error.constructor === Error, clues: error.clues });
+    self.postMessage({ error: error.message, own: error.own ?? error.constructor === Error, clues: chip ? { ...error.clues, chip } : error.clues });
   } finally {
     crew?.close();
   }

@@ -10,7 +10,7 @@ import { deepen, measure } from './depth.js';
 import { makeCrew } from './crew.js';
 import { FITS, arrange, findSpots } from './sfm/arrange.js';
 import { compare } from './sfm/match.js';
-import { marry, search, settle, suppose } from './sfm/looks.js';
+import { marry, search, settle } from './sfm/looks.js';
 import { map } from './sfm/mapper.js';
 import { follow } from './sfm/live.js';
 import { toMesh } from './mesh.js';
@@ -26,7 +26,6 @@ export const work = {
   compare,
   map,
   spots: findSpots,
-  suppose,
   settle,
   search,
   marry,

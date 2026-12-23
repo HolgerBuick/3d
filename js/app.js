@@ -7,6 +7,8 @@ import { demoPhotos } from './demo.js';
 import { toGlb } from './glb.js';
 import { recognise, warmUp, releaseRecogniser } from './recognise.js';
 import { watchForStillness, beep } from './capture.js';
+import * as making from './making.js';
+import { overview } from './report.js';
 import {
   saveModel, listModels, deleteModel, savePhoto, readPhoto, listPhotoIds, deletePhoto, saveWork, readWork,
 } from './store.js';
@@ -106,7 +108,9 @@ async function restore() {
   } else if (work.attempt) {
     attempt = 0;
     save();
-    $('status').textContent += ' Die Berechnung wurde mehrmals unterbrochen. Deine Fotos sind noch da. Lass die App beim Erstellen offen oder wähle unter „Mehr Einstellungen“ den Detailgrad „Schnell“.';
+    const text = `Das Handy hat die App dreimal beim Rechnen geschlossen${making.interrupted() ? `, zuletzt beim Schritt „${making.interrupted()}“` : ''}. Meistens reicht dann der Speicher nicht. Deine Fotos sind noch da. Schließe andere Apps und Browser-Seiten, oder lösche einige Fotos, und versuche es noch einmal.`;
+    making.begin(['find'], 1, '', () => {});
+    outcome('none', 'Es ist kein Modell entstanden', text);
   } else {
     $('status').textContent += ' Sie sind noch vom letzten Mal da.';
   }
@@ -368,6 +372,7 @@ function begin(index, kind) {
 function fail(error) {
   console.error(error);
   $('status').textContent = `Das hat nicht geklappt: ${error.message}`;
+  $('status').scrollIntoView({ block: 'center' });
 }
 
 for (const [id, index] of [['files', 0], ['files2', 1]]) {
@@ -660,6 +665,10 @@ $('capture').onclose = async () => {
 
 // ---------- Building ----------
 
+let halt = null; // stops the calculation
+
+class Stopped extends Error {}
+
 function compute(input, options) {
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
@@ -667,16 +676,27 @@ function compute(input, options) {
       worker.terminate();
       action(value);
     };
-    worker.onerror = () => finish(reject, new Error('Die Berechnung ist abgebrochen. Versuche den Detailgrad „Schnell“.'));
+    halt = () => finish(reject, new Stopped());
+    worker.onerror = (event) => finish(reject, new Error(broken(event.message)));
     worker.onmessage = ({ data }) => {
-      if (data.progress) {
-        $('progress').value = data.progress.value;
-        $('status').textContent = `${data.progress.label} …`;
-      } else if (data.error) finish(reject, new Error(data.error));
-      else finish(resolve, data.model);
+      if (data.step) making.tell(data.step, data.part);
+      else if (data.model) finish(resolve, data.model);
+      else finish(reject, Object.assign(new Error(data.own ? data.error : broken(data.error)), { clues: data.clues }));
     };
     worker.postMessage({ rounds: input, options }, input.flatMap((r) => r.photos.flatMap((v) => [v.mask.buffer, v.tex.rgba.buffer, v.rgba.buffer])));
   });
+}
+
+const broken = (message = '') => /alloc|memory|array length/i.test(message)
+  ? 'Der Speicher des Handys hat nicht gereicht. Schließe andere Apps, oder wähle unter „Mehr Einstellungen“ den Detailgrad „Schnell“.'
+  : `In der App ist ein Fehler passiert${message ? ` (${message})` : ''}. Das liegt nicht an dir. Mit dem Prüfbild lässt er sich finden.`;
+
+let last = null; // how the latest attempt ended, for the report
+
+function outcome(state, title, text, details = {}) {
+  making.end(state, title, text);
+  last = { title, text, ...details };
+  beep(state === 'none' ? 330 : 880);
 }
 
 function describe(report, clipped) {
@@ -684,7 +704,7 @@ function describe(report, clipped) {
 }
 
 function describeFree({ fit, placed, total, dropped, outlines: poor, unseen }) {
-  const notes = [placed >= total * 0.8 && fit > 0.85 ? `✓ ${placed} von ${total} Fotos passen zusammen.` : `${placed} von ${total} Fotos ließen sich zuordnen. Mehr Fotos in kleineren Schritten helfen.`];
+  const notes = [placed >= total * 0.8 && fit > 0.85 && unseen < 0.5 ? `✓ ${placed} von ${total} Fotos passen zusammen.` : `${placed} von ${total} Fotos ließen sich zuordnen. Mehr Fotos in kleineren Schritten helfen.`];
   if (fit <= 0.85) notes.push('Form und Fotos passen nur ungefähr zusammen.');
   if (dropped.length) notes.push(`Nicht benutzt: Foto ${dropped.join(', ')}.`);
   if (poor.length) notes.push(`Umriss nicht benutzt, weil unpassend: Foto ${poor.join(', ')}.`);
@@ -711,24 +731,37 @@ async function build(count) {
   attempt = count;
   const locked = ['build', 'clear', 'cameraFree', 'camera', 'files', 'second2', 'files2', 'resume2', 'demo'];
   for (const id of locked) $(id).disabled = true;
-  $('staying').textContent = count > 1
-    ? 'Die App war unterbrochen. Deine Fotos sind noch da, die Berechnung wird wiederholt. Bitte lass die App jetzt offen.'
-    : 'Bitte lass die App offen. Falls du sie doch verlässt: Deine Fotos bleiben gespeichert.';
-  $('staying').hidden = false;
+  const chosen = rounds.filter(usable);
+  const names = ['find', 'spots', 'compare', 'places', ...(chosen[0]?.kind === 'plate' ? ['plate'] : []), 'shape', ...($('deepen').checked ? ['depth'] : []), 'surface', 'save'];
+  const before = count > 1 && making.interrupted();
+  let stopped = false;
+  halt = null;
+  making.begin(
+    names,
+    chosen.reduce((sum, r) => sum + r.photos.length, 0),
+    count > 1
+      ? `Das Handy hatte die App geschlossen${before ? `, beim Schritt „${before}“` : ''}. Deine Fotos sind noch da. Das ist Versuch ${count} von 3, er braucht weniger Speicher. Bitte lass die App offen.`
+      : 'Bitte lass die App offen, sonst rechnet das Handy nicht weiter. Deine Fotos sind gespeichert.',
+    () => {
+      stopped = true;
+      halt?.();
+    },
+  );
   stayAwake();
-  $('progress').hidden = false;
-  $('progress').value = 0;
   try {
     await save();
     const input = [];
     let clipped = 0;
     let number = 0;
-    for (const r of rounds.filter(usable)) {
+    const total = chosen.reduce((sum, r) => sum + r.photos.length, 0);
+    // Every new attempt gets by with less memory.
+    const sharpness = [1, 0.5, 0.3][count - 1];
+    for (const r of chosen) {
       const views = [];
       const first = number + 1;
       const masks = await outlines(r, (i) => {
-        $('status').textContent = `Gegenstand wird gesucht: Foto ${first + i} …`;
-        $('progress').removeAttribute('value');
+        if (stopped) throw new Stopped();
+        making.tell('find', (0.9 * (first + i - 1)) / total, `Foto ${first + i} von ${total}`);
       });
       for (const [i, photo] of r.photos.entries()) {
         number++;
@@ -742,7 +775,7 @@ async function build(count) {
         const maybe = plain || !smart(r) ? null : besides(photo.rgba, m, hand, width, height);
         // Leave room for parts that turn out later to belong to the object.
         const margin = plain ? 4 : Math.round(0.25 * Math.max(box.x1 - box.x0, box.y1 - box.y0));
-        const most = plain ? Infinity : Math.min(1.6e6, 5e7 / r.photos.length);
+        const most = plain && count === 1 ? Infinity : sharpness * Math.min(1.6e6, 5e7 / r.photos.length);
         views.push({ number, width, height, mask: m, hand, maybe, focal, rgba: photo.rgba.slice(), tex: await cutOut(photo, box, margin, most) });
       }
       input.push({
@@ -757,14 +790,17 @@ async function build(count) {
     }
     await saving;
     await releaseRecogniser();
+    if (stopped) throw new Stopped();
     const model = await compute(input, {
+      helpers: [4, 2, 1][count - 1],
       direction: Number($('direction').value),
       flatBottom: $('flatBottom').checked,
       flatTop: $('flatTop').checked,
       hollow: Number($('hollow').value),
       deepen: $('deepen').checked,
-      resolution: Number($('resolution').value),
+      resolution: Math.min(Number($('resolution').value), [Infinity, 120, 100][count - 1]),
     });
+    making.tell('save', 0);
     const { atlas, report } = model;
     const canvas = document.createElement('canvas');
     canvas.width = atlas.width;
@@ -772,20 +808,64 @@ async function build(count) {
     canvas.getContext('2d').putImageData(new ImageData(atlas.rgba, atlas.width, atlas.height), 0, 0);
     const picture = new Uint8Array(await (await encode(canvas, 0.9)).arrayBuffer());
     await showModel(toGlb(model, picture));
-    $('report').textContent = describe(report, clipped);
+    const text = describe(report, clipped);
+    $('report').textContent = text;
     $('report').dataset.report = JSON.stringify(report);
     $('status').textContent = 'Fertig.';
     await keep();
+    const good = report.way === 'free' ? report.placed >= report.total * 0.8 && report.fit > 0.85 && report.unseen < 0.5 : report.error < 2.2;
+    outcome(good ? 'good' : 'poor', good ? 'Dein 3D-Modell ist fertig' : 'Das Modell ist fertig, aber ungenau', $('report').textContent.replace('✓ ', ''), { report });
   } catch (error) {
-    fail(error);
+    if (error instanceof Stopped) {
+      outcome('none', 'Abgebrochen', 'Deine Fotos sind noch da. Du kannst die Berechnung jederzeit neu starten.');
+      $('status').textContent = 'Die Berechnung wurde abgebrochen.';
+    } else {
+      console.error(error);
+      const text = error.constructor === Error ? error.message : broken(error.message);
+      $('status').textContent = `Das hat nicht geklappt: ${text}`;
+      outcome('none', 'Es ist kein Modell entstanden', text, { clues: error.clues });
+    }
   } finally {
     attempt = 0;
+    halt = null;
     save();
     maySleep();
     for (const id of locked) $(id).disabled = false;
-    $('progress').hidden = $('staying').hidden = true;
   }
 }
+
+// ---------- When something goes wrong ----------
+
+// All photos with what was recognised, and how far the calculation got, as one picture.
+async function shareOverview(button) {
+  const label = button.textContent;
+  button.disabled = true;
+  button.textContent = 'Prüfbild wird gemacht …';
+  try {
+    const photos = [];
+    for (const r of rounds) {
+      const masks = await outlines(r, () => {});
+      for (const [i, { width, height, rgba, hand }] of r.photos.entries()) photos.push({ width, height, rgba, hand, mask: masks[i], number: photos.length + 1 });
+    }
+    if (!photos.length) throw new Error('Es sind keine Fotos da.');
+    const { cameras, focal, ...report } = last?.report ?? {};
+    const canvas = overview(photos, report.dropped ?? [], [
+      last ? `${last.title}. ${last.text}` : 'Noch nicht berechnet.',
+      `Aufnahme: ${rounds.map((r) => `${r.kind} ${r.photos.length} × ${r.photos[0]?.width}×${r.photos[0]?.height}`).join(', ')}`,
+      JSON.stringify(last?.report ? report : last?.clues ?? {}, (_, v) => (typeof v === 'number' ? Math.round(v * 1000) / 1000 : v)),
+      ...(last ? [making.times().join(', ')] : []),
+      `${navigator.userAgent}, Kerne ${navigator.hardwareConcurrency}, Speicher ${navigator.deviceMemory ?? '?'} GB, ${(await globalThis.caches?.keys())?.join(' ') ?? ''}`,
+    ]);
+    await pass(new File([await encode(canvas, 0.85)], 'pruefbild.jpg', { type: 'image/jpeg' }));
+  } catch (error) {
+    fail(error);
+  } finally {
+    button.disabled = false;
+    button.textContent = label;
+  }
+}
+$('tellus').onclick = () => shareOverview($('tellus'));
+$('check').onclick = () => shareOverview($('check'));
 
 // ---------- Models ----------
 

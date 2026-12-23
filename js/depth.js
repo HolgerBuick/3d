@@ -262,15 +262,15 @@ export function measure({ pictures, grid, chosen }) {
 // views have P, eye, sdf, tex. neighbours, per view: { sides: photos on one side and
 // on the other to compare with, check: photos that must confirm the result, or null
 // to skip this photo }. Takes out of the grid what the photos show to be empty.
-export async function deepen(views, neighbours, grid, crew) {
+export async function deepen(views, neighbours, grid, crew, tell = () => {}) {
   const { field, size, origin, step } = grid;
   const [nx, ny, nz] = size;
   const largest = Math.max(...views.map((v) => (v.tex.width * v.tex.height) / v.tex.scale ** 2));
   const pictures = views.map((v) => shrink(v, Math.min(1, Math.sqrt(AREA / largest))));
   const all = neighbours.flatMap(({ sides, check }, i) => (check && sides.some((s) => s.length) ? [{ i, sides: sides.filter((s) => s.length) }] : []));
-  const jobs = crew.split(all).map((chosen) => ({ pictures, grid, chosen }));
+  const jobs = crew.split(all).map((chosen) => ({ chosen }));
   const own = pictures.map(() => null);
-  for (const m of (await crew.run('measure', jobs)).flat()) if (m) own[m.i] = { ...pictures[m.i], ...m };
+  for (const m of (await crew.run('measure', jobs, (f) => tell(0.9 * f), { pictures, grid })).flat()) if (m) own[m.i] = { ...pictures[m.i], ...m };
 
   // Only believe what a neighbouring photo measures as well.
   const maps = own.flatMap((a, i) => {

@@ -251,7 +251,7 @@ export function relativePose(a, b, limit, random) {
     }
     if (inliers.length > (found?.inliers.length ?? 0)) {
       angles.sort((p, q) => p - q);
-      found = { R, t, inliers, angle: angles[angles.length >> 1] };
+      found = { E: best.E, R, t, inliers, angle: angles[angles.length >> 1] };
     }
   }
   return found;

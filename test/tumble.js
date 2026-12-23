@@ -5,7 +5,8 @@ import { mug, pattern } from '../js/demo.js';
 // Returns { canvas, random, draw(i, count, options) }: picture i of count (beyond
 // that: something else). draw returns where the camera was, seen from the object.
 // plain: a mug without pattern stands on a patterned cloth and the camera goes round.
-export function tumble(plain = false) {
+// extras: how much pattern the mug has.
+export function tumble(plain = false, extras = 260) {
   let seed = 9;
   const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
   const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
@@ -15,9 +16,9 @@ export function tumble(plain = false) {
   const lamp = new THREE.DirectionalLight(0xffffff, 1.4);
   lamp.position.set(0.5, 1, 1);
   scene.add(lamp);
-  const thing = mug(!plain, plain);
+  const thing = mug(extras, { plain, bands: extras >= 260 });
   if (plain) {
-    const cloth = new THREE.Mesh(new THREE.CircleGeometry(0.32, 64), new THREE.MeshLambertMaterial({ map: pattern(true) }));
+    const cloth = new THREE.Mesh(new THREE.CircleGeometry(0.32, 64), new THREE.MeshLambertMaterial({ map: pattern(260) }));
     cloth.rotation.x = -Math.PI / 2;
     cloth.position.y = -0.111;
     thing.add(cloth);

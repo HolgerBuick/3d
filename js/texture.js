@@ -25,7 +25,7 @@ function readPhoto(tex, u, v, out) {
   return out;
 }
 
-export function paint({ positions, normals, indices }, views, grid) {
+export function paint({ positions, normals, indices }, views, grid, tell = () => {}) {
   const { field, size, origin, step } = grid;
   const [nx, ny, nz] = size;
   const V = views.length;
@@ -52,6 +52,7 @@ export function paint({ positions, normals, indices }, views, grid) {
   const q = [0, 0, 0];
   const label = new Int16Array(T).fill(-1);
   for (let t = 0; t < T; t++) {
+    if (t % 5000 === 0) tell((0.5 * t) / T);
     for (let k = 0; k < 3; k++) {
       p[k] = 0;
       n[k] = 0;
@@ -174,6 +175,7 @@ export function paint({ positions, normals, indices }, views, grid) {
     return q;
   };
   for (let t = 0; t < T; t++) {
+    if (t % 5000 === 0) tell(0.55 + (0.25 * t) / T);
     if (label[t] < 0) continue;
     for (let i = 0; i < V; i++) {
       const w = score[t * V + i] ** 4;
@@ -227,6 +229,7 @@ export function paint({ positions, normals, indices }, views, grid) {
     const axis = size.indexOf(Math.max(...size));
     kind[t] = -1 - axis * 2 - (m[axis] > 0 ? 1 : 0);
   }
+  tell(0.85);
   const chartOf = new Int32Array(T).fill(-1);
   const charts = [];
   for (let first = 0; first < T; first++) {

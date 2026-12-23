@@ -55,6 +55,8 @@ try {
   assert.ok(Math.abs(found.elevation - 17) < 4 && Math.abs(found.secondElevation - 46) < 5, 'tilt found');
   assert.ok(second.used && second.error < 0.5, 'second round fitted');
   assert.ok(found.worst < 2.5 && found.secondWorst < 5, 'turning angles found');
+  await page.waitForSelector('#making[data-state=good]');
+  await page.click('#see');
   const [download] = await Promise.all([page.waitForEvent('download'), page.click('#save')]);
   const glb = await readFile(await download.path());
   assert.equal(glb.toString('ascii', 0, 4), 'glTF');

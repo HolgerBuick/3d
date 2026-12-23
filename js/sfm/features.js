@@ -42,13 +42,13 @@ function halve(src, w, h) {
   return { data: out, w: W, h: H };
 }
 
-// grey: { data (0..1), w, h }; allowed(x, y, size) tells whether a spot counts.
+// grey: { data (0..1), w, h, factor }, factor: how much it was enlarged; allowed(x, y, size) tells whether a spot counts.
 // Returns { x, y, size, codes }: positions in pixels (0.5 = middle of the first
 // pixel) and 128 numbers per spot, the strongest `most` spots.
-export function detect({ data, w, h }, allowed, most) {
+export function detect({ data, w, h, factor = 1 }, allowed, most) {
   const spots = [];
   const octaves = [];
-  let base = { data: blur(data, w, h, Math.sqrt(SIGMA ** 2 - 0.5 ** 2)), w, h };
+  let base = { data: blur(data, w, h, Math.sqrt(SIGMA ** 2 - (0.5 * Math.max(1, factor)) ** 2)), w, h };
   for (let o = 0; Math.min(base.w, base.h) >= 20 && o < 5; o++) {
     const { w: W, h: H } = base;
     const levels = [base.data];

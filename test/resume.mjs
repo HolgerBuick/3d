@@ -41,8 +41,8 @@ try {
 
   page = await start();
   await thumbs(page, 12);
-  await page.waitForSelector('#staying:not([hidden])');
-  assert.match(await page.textContent('#staying'), /unterbrochen/);
+  await page.waitForSelector('#making[data-state=busy]');
+  assert.match(await page.textContent('#staying'), /geschlossen, beim Schritt „.+“/);
   if (process.argv[2]) await page.screenshot({ path: process.argv[2] });
   await page.waitForFunction(() => document.getElementById('report').dataset.report, null, { timeout: 60000 });
   assert.equal(await page.inputValue('#hollow'), '0.09');

@@ -8,9 +8,13 @@ import { absolutePose, between, dice, triangulate } from './pose.js';
 import { cross, flip, invertSymmetric, minus, product, rotation, times, unit } from './linear.js';
 
 const ONE = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+const PER_PHOTO = 700; // connected spots used
 const LEAST_ANGLE = 1.5 * (Math.PI / 180); // below this, distances are guesswork
 
-// Spots connected by matches, over all photos: [[photo, spot]].
+// Spots connected by matches, over all photos: [[photo, spot]]. One wrong match is
+// enough to connect two different places, and through them soon everything. So: the
+// most reliable pairs of photos first, and no connection that would put the same
+// place at two spots of one photo.
 function tracks(photos, matches) {
   const first = [];
   let count = 0;
@@ -23,19 +27,39 @@ function tracks(photos, matches) {
     while (parent[i] !== i) i = parent[i] = parent[parent[i]];
     return i;
   };
-  for (const { a, b, pairs } of matches) for (const [i, j] of pairs) parent[root(first[a] + i)] = root(first[b] + j);
-  const groups = new Map();
-  photos.forEach((p, k) => {
-    for (let i = 0; i < p.x.length; i++) {
-      const r = root(first[k] + i);
-      if (!groups.has(r)) groups.set(r, []);
-      groups.get(r).push([k, i]);
+  const members = new Map(); // root: photo -> spot
+  const of = (r, k, i) => members.get(r) ?? members.set(r, new Map([[k, i]])).get(r);
+  for (const { a, b, pairs } of [...matches].sort((p, q) => q.pairs.length - p.pairs.length)) {
+    for (const [i, j] of pairs) {
+      const [r, s] = [root(first[a] + i), root(first[b] + j)];
+      if (r === s) continue;
+      const [one, two] = [of(r, a, i), of(s, b, j)];
+      const [small, large] = one.size < two.size ? [one, two] : [two, one];
+      let clash = false;
+      for (const [k, n] of small) {
+        const m = large.get(k);
+        // (Nearly the same place may well have been found twice.)
+        if (m !== undefined && Math.hypot(photos[k].x[n] - photos[k].x[m], photos[k].y[n] - photos[k].y[m]) > 1.5) clash = true;
+      }
+      if (clash) continue;
+      for (const [k, n] of small) if (!large.has(k)) large.set(k, n);
+      const [from, to] = small === one ? [r, s] : [s, r];
+      parent[from] = to;
+      members.delete(from);
     }
-  });
-  // The same track twice in one photo: something was mixed up there.
-  return [...groups.values()]
-    .map((g) => g.filter(([k]) => g.filter(([o]) => o === k).length === 1))
-    .filter((g) => g.length >= 2);
+  }
+  // Those seen by many photos say the most. Enough of them for every photo will do;
+  // more would only take time.
+  const kept = photos.map(() => 0);
+  return [...members.values()]
+    .filter((g) => g.size >= 2)
+    .sort((p, q) => q.size - p.size)
+    .filter((g) => {
+      const wanted = [...g.keys()].some((k) => kept[k] < PER_PHOTO);
+      if (wanted) for (const k of g.keys()) kept[k]++;
+      return wanted;
+    })
+    .map((g) => [...g]);
 }
 
 // Direction in which a symmetric 3x3 matrix is smallest (inverse iteration).
@@ -246,12 +270,22 @@ class Mapper {
     return list.sort((p, q) => q.score - p.score);
   }
 
+  // The points known so far are not exact, least of all at the edge of what was
+  // seen: if need be, allow more; settle() then corrects both.
   place({ k, known }) {
     const { focal } = this.lenses[this.lensOf[k]];
-    const pose = absolutePose(known.map(([t]) => this.points[t]), known.map(([, i]) => this.ray(k, i)), (1.5 * this.limit) / focal, this.random);
-    if (!pose || pose.inliers.length < 8 || pose.inliers.length < known.length * 0.3) return false;
-    this.poses[k] = { R: pose.R, t: pose.t };
-    return true;
+    const X = known.map(([t]) => this.points[t]);
+    const rays = known.map(([, i]) => this.ray(k, i));
+    for (const slack of [1.5, 5]) {
+      const pose = absolutePose(X, rays, (slack * this.limit) / focal, this.random);
+      const count = pose?.inliers.length ?? 0;
+      const [least, share] = slack > 2 ? [12, 0.45] : [8, 0.3];
+      // So many exact ones are no accident, whatever the others say.
+      if (!(count >= least && count >= known.length * share) && !(slack < 2 && count >= 20 && count >= known.length * 0.15)) continue;
+      this.poses[k] = { R: pose.R, t: pose.t };
+      return true;
+    }
+    return false;
   }
 
   // Takes out photos that disagree with much of what they should show.
@@ -313,6 +347,47 @@ class Mapper {
     if (this.review() && again) this.grow(tell, false, false);
   }
 
+  save() {
+    return { poses: [...this.poses], points: [...this.points], used: [...this.used], lenses: this.lenses.map((l) => ({ ...l })) };
+  }
+
+  // Takes over what another attempt has put together, if both know enough common
+  // points and everything still fits afterwards. Returns whether it worked.
+  absorb(other) {
+    const common = this.points.flatMap((X, t) => (X && other.points[t] ? [[other.points[t], X]] : []));
+    const found = common.length >= 8 && overlay(common, this.random);
+    if (!found) return false;
+    const { scale, Q, T } = found;
+    const before = this.save();
+    const [count, agreed] = [this.placed.length, this.agreement()];
+    for (const k of other.placed) {
+      if (this.poses[k]) continue;
+      const R = product(other.poses[k].R, flip(Q));
+      const shift = times(R, T);
+      this.poses[k] = { R, t: other.poses[k].t.map((v, c) => scale * v - shift[c]) };
+    }
+    // Points only the other one knows; loosely at first, then ever more exactly.
+    other.points.forEach((X, t) => {
+      if (!X || this.points[t]) return;
+      this.points[t] = times(Q, X).map((v, c) => scale * v + T[c]);
+      this.used[t] = other.used[t];
+    });
+    const { limit } = this;
+    for (const slack of [6, 3, 1, 1]) {
+      this.limit = limit * slack;
+      this.points.forEach((X, t) => {
+        if (X) this.used[t] = this.tracks[t].filter(([k, i]) => this.poses[k] && this.miss(k, i, X) < this.limit);
+        if (X && this.used[t].length < 2) this.points[t] = null;
+      });
+      this.settle(15);
+    }
+    this.extend();
+    this.settle(20);
+    if (this.placed.length > count && this.agreement() > agreed) return true;
+    Object.assign(this, before);
+    return false;
+  }
+
   result() {
     const known = this.points.flatMap((X, t) => (X ? [t] : []));
     let sum = 0;
@@ -333,39 +408,121 @@ class Mapper {
   }
 }
 
-function attempt(photos, matches, limit, quick, tell) {
+// Similarity that lays points onto others: Y = scale * Q * X + T for most of the
+// pairs [X, Y], or null.
+function overlay(pairs, random) {
+  const frame = ([a, b, c]) => {
+    const x = unit(minus(b, a));
+    const z = unit(cross(x, minus(c, a)));
+    const y = cross(z, x);
+    return [x[0], y[0], z[0], x[1], y[1], z[1], x[2], y[2], z[2]];
+  };
+  const size = (list) => {
+    const mid = [0, 1, 2].map((c) => list.reduce((sum, X) => sum + X[c], 0) / list.length);
+    return list.map((X) => Math.hypot(...minus(X, mid))).sort((p, q) => p - q)[list.length >> 1];
+  };
+  // Generous, as distances are vague where a part shows its points from one side
+  // only; absorb() checks the result closely.
+  const near = 0.2 * size(pairs.map(([, Y]) => Y));
+  let best = null;
+  for (let round = 0; round < 600; round++) {
+    const set = [0, 1, 2].map(() => pairs[Math.floor(random() * pairs.length)]);
+    if (new Set(set).size < 3) continue;
+    const [X, Y] = [0, 1].map((k) => set.map((p) => p[k]));
+    const [p, q] = [X, Y].map((l) => Math.hypot(...minus(l[1], l[0])) + Math.hypot(...minus(l[2], l[0])) + Math.hypot(...minus(l[2], l[1])));
+    if (!(q > 2 * near) || !(p > 0)) continue;
+    const scale = q / p;
+    const Q = product(frame(Y), flip(frame(X)));
+    if (!Q.every(Number.isFinite)) continue;
+    const turned = times(Q, X[0]);
+    const T = Y[0].map((v, c) => v - scale * turned[c]);
+    let count = 0;
+    for (const [U, V] of pairs) {
+      const W = times(Q, U);
+      if (Math.hypot(scale * W[0] + T[0] - V[0], scale * W[1] + T[1] - V[1], scale * W[2] + T[2] - V[2]) < near) count++;
+    }
+    if (!best || count > best.count) best = { count, scale, Q, T };
+  }
+  return best && best.count >= 10 && best.count >= pairs.length * 0.2 ? best : null;
+}
+
+// hasty: stop as soon as the focal lengths turn out quite different from what was assumed.
+function attempt(photos, matches, limit, quick, hasty, tell) {
   const all = tracks(photos, matches);
   const starts = matches
     .filter((m) => m.pairs.length >= 16 && m.parallax > 3)
     .map((m) => ({ ...m, score: m.pairs.length * Math.min(m.parallax, 12) }))
     .sort((p, q) => q.score - p.score);
+  const begin = (seed) => {
+    let first = null;
+    for (const R of turns(seed.R)) {
+      const mapper = new Mapper(photos, all, limit);
+      const value = mapper.start(seed, R);
+      if (!first || value > first.value) first = { mapper, value };
+    }
+    return first;
+  };
   // Different places to start from, in case one is misleading.
   const seeds = [];
   for (const s of starts) {
     if (seeds.length >= 5) break;
     if (!seeds.some((o) => o.a === s.a || o.b === s.b || o.a === s.b || o.b === s.a)) seeds.push(s);
   }
-  const begun = seeds
-    .map((seed) => {
-      let first = null;
-      for (const R of turns(seed.R)) {
-        const mapper = new Mapper(photos, all, limit);
-        const value = mapper.start(seed, R);
-        if (!first || value > first.value) first = { mapper, value };
-      }
-      return first;
-    })
-    .sort((p, q) => q.value - p.value);
-  let best = null;
-  for (const { mapper, value } of begun) {
-    if (value < 20) continue;
-    mapper.grow(tell, quick);
-    if (quick) return mapper.result();
-    const result = mapper.result();
-    if (!best || result.placed > best.placed || (result.placed === best.placed && result.error < best.error)) best = result;
-    if (best.placed >= photos.length * 0.85) break;
+  const begun = seeds.map(begin).filter(({ value }) => value >= 20).sort((p, q) => q.value - p.value);
+  if (quick) {
+    begun[0]?.mapper.grow(tell, true);
+    return begun[0]?.mapper.result() ?? null;
   }
-  return best;
+  // Parts that do not reach each other photo by photo are laid together as a whole.
+  const parts = [];
+  const refused = new Map(); // part: how large the main one was when they did not fit
+  const enough = () => parts.length && parts[0].placed.length >= photos.length * 0.85;
+  const add = (mapper) => {
+    mapper.grow(tell, false);
+    if (mapper.placed.length < 3) return;
+    parts.push(mapper);
+    for (let again = true; again; ) {
+      again = false;
+      parts.sort((p, q) => q.placed.length - p.placed.length || q.agreement() - p.agreement());
+      for (const other of parts.slice(1)) {
+        if (other.placed.every((k) => parts[0].poses[k])) continue;
+        // Only worth another try once much has been added.
+        if (parts[0].placed.length < (refused.get(other) ?? 0) * 1.3) continue;
+        if (!parts[0].absorb(other)) {
+          refused.set(other, parts[0].placed.length);
+          continue;
+        }
+        parts.splice(parts.indexOf(other), 1);
+        parts[0].grow(tell, false);
+        again = true;
+        break;
+      }
+    }
+  };
+  for (const { mapper } of begun) {
+    if (enough() || (hasty && parts.length && surprise(photos, parts[0].result()))) break;
+    // Most is done, and this start would only lead to the same again.
+    const [first] = parts;
+    if (first?.placed.length >= photos.length * 0.4 && mapper.placed.every((k) => first.poses[k])) continue;
+    add(mapper);
+  }
+  // Some more, begun with photos that belong nowhere yet.
+  const tried = new Set(seeds);
+  for (let k = 0; k < 4 && parts.length && !enough(); k++) {
+    if (hasty && surprise(photos, parts[0].result())) break;
+    const seed = starts.find((s) => !tried.has(s) && !parts.some((p) => p.poses[s.a] || p.poses[s.b]));
+    if (!seed) break;
+    tried.add(seed);
+    const { mapper, value } = begin(seed);
+    if (value >= 20) add(mapper);
+  }
+  return parts[0]?.result() ?? null;
+}
+
+// Whether the focal length was found to be quite different.
+function surprise(photos, { poses }) {
+  const k = poses.findIndex(Boolean);
+  return k >= 0 && Math.abs(Math.log(poses[k].focal / photos[k].focal)) > 0.06;
 }
 
 // photos: [{ x, y, cx, cy, focal, group, loose }] (pixels); matches from match.js.
@@ -374,13 +531,13 @@ function attempt(photos, matches, limit, quick, tell) {
 export function map({ photos, matches, limit, zoom = 1, quick = false }, tell = () => {}) {
   let best = null;
   let assumed = photos.map((p) => ({ ...p, focal: p.focal * zoom }));
-  for (let round = 0; round < 2; round++) {
-    const found = attempt(assumed, matches, limit, quick, tell);
+  for (let round = 0; round < 3; round++) {
+    const found = attempt(assumed, matches, limit, quick, round < 2, (f) => tell(0.8 * f));
     if (quick) return found && { ...found, zoom };
     if (found && (!best || found.agreement > best.agreement)) best = found;
     // If the focal length turned out quite different, the start was shaky.
-    const k = found?.poses.findIndex(Boolean) ?? -1;
-    if (k < 0 || Math.abs(Math.log(found.poses[k].focal / assumed[k].focal)) < 0.12) break;
+    if (!found || !surprise(assumed, found)) break;
+    const k = found.poses.findIndex(Boolean);
     assumed = assumed.map((p, i) => ({ ...p, focal: found.poses[i]?.focal ?? (p.focal * found.poses[k].focal) / assumed[k].focal }));
   }
   return best;

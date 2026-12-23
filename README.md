@@ -38,6 +38,10 @@ nimm danach **weitere Fotos** auf.
    Bei Tassen, Schalen und Vasen **Innen hohl** wählen.
 5. Empfohlen: **Runde von oben aufnehmen**, mit dem Handy höher und schräg nach unten.
 
+Während der Berechnung zeigt ein Fenster jeden Schritt, die ungefähre Restzeit und am Ende
+immer, ob es geklappt hat und warum nicht. Mit **Prüfbild teilen** bekommst du ein Bild mit
+allen Fotos und dem, was die App darauf erkannt hat; damit lässt sich ein Fehler finden.
+
 Mit **Drehvideo machen und teilen** entsteht ein kurzes Video, das jeder ohne die App
 ansehen kann.
 
@@ -75,6 +79,8 @@ Plain JavaScript without a build step. Serve the folder with any web server, e.g
 | `js/recognise.js`, `js/recognise-worker.js` | Runs it in the background |
 | `js/segment.js` | Turns its result, or a comparison with the background, into an outline |
 | `js/geometry.js` | Camera and turntable model |
+| `js/making.js`, `js/steps.js` | The window shown while a model is made: steps, time left, how it ended |
+| `js/report.js` | One picture of all photos and what was recognised, to find out what went wrong |
 | `js/reconstruct.js`, `js/worker.js`, `js/crew.js` | The way from photos to model; spreading the work over processor cores |
 | `js/sfm/` | Free photos: structure from motion (`features` SIFT, `match`, `pose` minimal solvers, `mapper` incremental mapping, `adjust` bundle adjustment, `arrange` puts it together) |
 | `js/turntable.js` | Photos on a plate: camera positions from outlines alone |
@@ -91,12 +97,12 @@ Plain JavaScript without a build step. Serve the folder with any web server, e.g
 When adding a file, also list it in `sw.js` and raise the cache number there.
 
 Test (needs Playwright with Chromium): `node test/e2e.mjs`.
-Free photos: `node test/free.mjs [picture.png] [plain]`. Automatic pictures and video: `node test/film.mjs camera|file`. A sliding plate: `node test/slip.mjs`. Hollows (Node only): `node test/depth.mjs`. Being closed midway: `node test/resume.mjs`. Bad input (Node only): `node test/robust.mjs`
+Free photos: `node test/free.mjs [picture.png] [plain | number of motifs]` (fewer motifs are harder). What people see meanwhile: `node test/making.mjs`. Automatic pictures and video: `node test/film.mjs camera|file`. A sliding plate: `node test/slip.mjs`. Hollows (Node only): `node test/depth.mjs`. Being closed midway: `node test/resume.mjs`. Bad input (Node only): `node test/robust.mjs`
 
 [three.js](https://threejs.org) is included in `vendor/` under the MIT licence,
 [MediaPipe](https://github.com/google-ai-edge/mediapipe) Tasks Vision 0.10.14 with its
 "Magic Touch" and "Hand Landmarker" models in `vendor/vision/` under the Apache 2.0 licence.
 
 The free way follows Schönberger & Frahm, *Structure-from-Motion Revisited* (2016);
-features after Lowe (2004), five-point solver after Nistér (2004), matching after Cheng
+features after Lowe (2004), searching stretched pictures after Morel & Yu (2009), five-point solver after Nistér (2004), matching after Cheng
 et al. (2014). Own implementation, no code taken over.

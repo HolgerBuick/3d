@@ -19,8 +19,8 @@ export const work = {
   measure,
   compare,
   map,
-  spots: (photos) => photos.map(findSpots),
-  round: ({ round, options }) => readRound(round, options),
+  spots: findSpots,
+  round: ({ round, options }, tell) => readRound(round, options, tell),
 };
 
 // rounds: [{ photos, first, free, fixed, elevation, elevationSure, fovLong }]; `first` is the
@@ -33,7 +33,9 @@ export const work = {
 //   rgba   optional, the whole photo at mask size
 //   maybe  optional, 1 = perhaps a part of the object the outline lacks
 //   focal  optional, focal length in mask pixels, as noted in the photo file
-// Returns the textured mesh plus a report about the photos.
+// progress(step, part): the steps are named in steps.js.
+// Returns the textured mesh plus a report about the photos. If that is impossible,
+// throws an error with a reason and `clues`.
 export async function reconstruct(rounds, options, progress = () => {}, crew = makeCrew(work)) {
   const scene = await findCameras(rounds, options, progress, crew);
   return build(scene, options, progress, crew);
@@ -41,52 +43,59 @@ export async function reconstruct(rounds, options, progress = () => {}, crew = m
 
 async function findCameras(rounds, options, progress, crew) {
   const total = rounds.reduce((sum, r) => sum + r.photos.length, 0);
-  const free = await arrange(rounds, options, (label, f) => progress(label, 0.4 * f), crew);
+  const { scene: free, clues } = await arrange(rounds, options, progress, crew);
   const share = free ? free.views.length / total : 0;
   if (share >= 0.8 && free.views.length >= 8 && free.fit > FITS) return free;
 
   // Too little pattern, or photos that do not belong together.
   const plates = rounds.filter(({ photos, free: loose }) => !loose && photos.length >= 8 && photos.every((p) => p.width === photos[0].width && p.height === photos[0].height));
-  let problem = new Error(FEW);
+  let problem = new Error(reason(clues, total));
   if (plates.length && plates[0] === rounds[0]) {
     try {
-      progress('Kamera und Drehung werden bestimmt', 0.42);
-      const read = await crew.run('round', plates.map((round) => ({ round, options })));
-      const scene = joinRounds(read, options, (f) => progress('Die zweite Runde wird eingepasst', 0.5 + 0.12 * f));
+      const most = plates.length > 1 ? 0.5 : 1;
+      progress('plate', 0);
+      const read = await crew.run('round', plates.map((round) => ({ round, options })), (f) => progress('plate', most * f));
+      const scene = joinRounds(read, options, (f) => progress('plate', most + (1 - most) * f));
       if (!free || free.views.length < 8 || free.fit < FITS || scene.report.error < (share > 0.5 ? 1 : 2.2)) return scene;
     } catch (error) {
-      problem = error;
+      if (error.constructor !== Error) console.warn(error);
+      else problem = error;
     }
   }
-  if (free && free.views.length >= 6 && free.fit > 0.75) return free;
-  throw problem;
+  if (free && free.views.length >= 6 && free.fit > 0.8) return free;
+  throw Object.assign(problem, { clues });
 }
-const FEW =
-  'Die App hat auf den Fotos zu wenige gemeinsame Stellen gefunden. Hilfreich sind mehr Fotos in kleineren Schritten, helles Licht und ein Gegenstand mit Muster oder Schrift. Einfarbige Dinge gelingen besser auf einem Teller, der sich dreht.';
+
+// Says why the photos could not be put together, and what helps.
+function reason({ spots, linked, placed }, total) {
+  if (total < 8) return 'Es sind zu wenige Fotos, auf denen der Gegenstand gut zu sehen ist. Nimm mindestens 20 auf.';
+  if (spots < 150) return 'Der Gegenstand hat zu wenig Muster, oder die Fotos sind unscharf oder dunkel. Die App braucht viele markante Stellen, um die Fotos zusammenzusetzen. Nimm ihn „Auf einem Teller“ auf, oder stelle ihn auf eine bunte Zeitung und geh langsam darum herum.';
+  if (linked < total * 0.6) return `Nur ${linked} von ${total} Fotos zeigen dieselben Stellen wie ein anderes Foto. Wahrscheinlich ging das Drehen zu schnell. Drehe langsamer, mach mehr Fotos und sorge für viel Licht.`;
+  return `Nur ${placed} von ${total} Fotos ließen sich zu einem Gegenstand zusammensetzen. Es hilft, ihn langsam und in einem Zug zu drehen, die Finger nur am Rand zu halten und mehr Fotos zu machen.`;
+}
 
 // scene: { views, space, cameras, upright, neighbours, report }
 //   views: as for carve(), plus eye, tex and `clear` (outline without hands);
 //   `carves: false` = only for the surface
 //   cameras: [{ height, distance }] from which the flat ends are judged
 async function build({ views, space, cameras, upright, neighbours, report }, options, progress, crew) {
-  const grid = carve(views.filter((v) => v.carves !== false), space, options.resolution, (f) => progress('Die Form wird geschnitzt', 0.62 + f * 0.08));
+  const grid = carve(views.filter((v) => v.carves !== false), space, options.resolution, (f) => progress('shape', f));
   const flat = upright && cameras.length;
   if (flat && options.flatBottom) flatten(grid, cameras, false);
   if (flat && (options.flatTop || options.hollow)) flatten(grid, cameras, true);
   const whole = upright && options.hollow ? { ...grid, field: Float32Array.from(grid.field) } : null;
   if (options.deepen) {
-    progress('Vertiefungen werden gemessen', 0.7);
-    await deepen(views, neighbours, grid, crew);
+    progress('depth', 0);
+    await deepen(views, neighbours, grid, crew, (f) => progress('depth', f));
   }
   if (whole) {
     hollow(whole, options.hollow);
     whole.field.forEach((v, i) => (grid.field[i] = Math.min(grid.field[i], v)));
   }
-  progress('Die Oberfläche entsteht', 0.78);
+  progress('surface', 0);
   const shape = toMesh(grid);
   if (!shape.indices.length) throw new Error(MISMATCH);
-  progress('Die Fotos werden aufgetragen', 0.82);
-  const model = paint(shape, views, grid);
+  const model = paint(shape, views, grid, (f) => progress('surface', 0.1 + 0.9 * f));
   centre(model);
   model.report = report;
   return model;

@@ -48,6 +48,7 @@
           <li>Zeige alle Seiten, auch oben und unten. Zum Umgreifen auf „Pause“ tippen.</li>
           <li>Halte ihn am Rand und wechsle den Griff, damit die Finger nicht immer dasselbe verdecken.</li>
         </ol>
+        <p><b>Wenig Muster?</b> Dann stelle den Gegenstand auf eine bunte Zeitungsseite, lass ihn stehen und gehe mit dem Handy langsam darum herum. Das klappt auch bei einfarbigen Dingen.</p>
         <p>Reihenfolge und Richtung sind egal, und falsche Bilder sortiert die App aus. Du kannst auch ein Video oder Fotos aus deiner Galerie nehmen.</p>
         <p><b>Auf einem Teller</b> (auch für einfarbige Dinge)</p>
         <ol>
@@ -59,7 +60,6 @@
         <p>Schlecht geeignet: Glas, Spiegelndes, sehr Dünnes. Vertiefungen misst die App selbst, wenn sie gemustert und gut zu sehen sind. Bei glatten, einfarbigen Tassen und Schalen wähle „Innen hohl“; die Wandstärke ist dann geschätzt.</p>
       </details>
       <p id="status" role="status"></p>
-      <p id="staying" class="quiet" role="status" hidden></p>
       <p id="unsafe" class="quiet" role="status" hidden>Die Fotos konnten nicht auf dem Handy gesichert werden (Speicher voll oder privates Fenster?). Bitte lass die App offen, bis das Modell fertig ist.</p>
       <div id="resume" hidden>
         <p id="resumeNote" class="quiet"></p>
@@ -99,10 +99,10 @@
         <label class="field">Gegenstand erkennen
           <select id="method"><option value="smart" selected>Mit KI auf dem Handy</option><option value="plain">Durch Vergleich mit dem Hintergrund</option></select>
         </label>
+        <button id="check" class="wide">Prüfbild teilen (falls etwas nicht klappt)</button>
         <label class="button">Foto ohne Gegenstand wählen (zur angezeigten Runde)<input id="bgfile" type="file" accept="image/*" hidden></label>
       </details>
       <button id="build" class="primary wide">3D-Modell erstellen</button>
-      <progress id="progress" max="1" hidden></progress>
       <button id="clear">Fotos verwerfen</button>
     </section>
 
@@ -113,6 +113,23 @@
       <label class="button">3D-Datei öffnen<input id="open" type="file" accept=".glb,model/gltf-binary,application/octet-stream" hidden></label>
     </section>
   </main>
+
+  <dialog id="making" aria-labelledby="makingTitle">
+    <h2 id="makingTitle"></h2>
+    <p id="outcome" role="status"></p>
+    <div class="busy">
+      <p id="phase" role="status"></p>
+      <progress id="progress" max="1" aria-label="Fortschritt"></progress>
+      <p id="left"></p>
+    </div>
+    <ol id="steps"></ol>
+    <p id="staying" class="quiet busy"></p>
+    <button id="see" class="primary wide">Modell ansehen</button>
+    <button id="close" class="primary wide">Zurück zu den Fotos</button>
+    <button id="tellus" class="wide">Prüfbild teilen</button>
+    <p id="tellusNote" class="quiet">Das Prüfbild zeigt alle Fotos, was die App darauf erkannt hat und wie weit sie gekommen ist. Es verlässt dein Handy nur, wenn du es selbst verschickst.</p>
+    <button id="stop" class="wide busy">Abbrechen</button>
+  </dialog>
 
   <dialog id="capture">
     <video id="video" playsinline muted></video>

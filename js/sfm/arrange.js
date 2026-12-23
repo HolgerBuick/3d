@@ -9,20 +9,52 @@ import { repair } from './repair.js';
 import { cross, dot, flip, invertSymmetric, minus, product, times, unit } from './linear.js';
 
 const SIDE = 900; // longest side of the picture searched for spots
+// Smaller pictures are enlarged first, as Lowe suggests: that way small details count
+// too, which matters for things with little pattern.
+const ENLARGED = 1200;
+const SLANTED = 800; // the same for the much longer search of slanted surfaces
 const MOST = 1000; // spots per photo
 const LIMIT = 2; // pixels a match may be off
 const RAD = Math.PI / 180;
+const median = (list) => [...list].sort((p, q) => p - q)[list.length >> 1];
 export const FITS = 0.85; // see coverage()
 const ZOOMS = [62, 38, 20]; // picture angles to try, degrees
 
 
+function brightness({ rgba, width: row }, x0, y0, width, height) {
+  const out = new Float32Array(width * height);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = ((y0 + y) * row + x0 + x) * 4;
+      out[y * width + x] = (0.3 * rgba[i] + 0.55 * rgba[i + 1] + 0.15 * rgba[i + 2]) / 255;
+    }
+  }
+  return out;
+}
+
 // Brightness of the part x0…, y0… of a picture, no larger than SIDE.
-function greyOf({ rgba, width: row }, x0, y0, width, height) {
-  const factor = Math.min(1, SIDE / Math.max(width, height));
+function greyOf({ rgba, width: row }, x0, y0, width, height, limit = Infinity) {
+  const longest = Math.max(width, height);
+  const factor = Math.min(limit / longest, longest > ENLARGED / 1.25 ? Math.min(1, SIDE / longest) : Math.min(2, ENLARGED / longest));
   const w = Math.round(width * factor);
   const h = Math.round(height * factor);
   const data = new Float32Array(w * h);
   const cell = 1 / factor;
+  if (factor > 1) {
+    const own = brightness({ rgba, width: row }, x0, y0, width, height);
+    for (let y = 0; y < h; y++) {
+      const Y = Math.max(0, Math.min(height - 1.001, (y + 0.5) * cell - 0.5));
+      const top = Math.floor(Y) * width;
+      const fy = Y - Math.floor(Y);
+      for (let x = 0; x < w; x++) {
+        const X = Math.max(0, Math.min(width - 1.001, (x + 0.5) * cell - 0.5));
+        const i = top + Math.floor(X);
+        const fx = X - Math.floor(X);
+        data[y * w + x] = (own[i] * (1 - fx) + own[i + 1] * fx) * (1 - fy) + (own[i + width] * (1 - fx) + own[i + width + 1] * fx) * fy;
+      }
+    }
+    return { data, w, h, factor };
+  }
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       // Mean of the covered area; one pixel if the size stays.
@@ -42,27 +74,78 @@ function greyOf({ rgba, width: row }, x0, y0, width, height) {
   return { data, w, h, factor };
 }
 
+// Surfaces seen at a slant look squashed, too much so to recognise their pattern.
+// Searching the picture again, stretched in several directions, makes up for that
+// ("Affine-SIFT", Morel & Yu 2009).
+function stretched({ data, w, h }, turn) {
+  const [c, s] = [Math.cos(turn), Math.sin(turn)];
+  const [long, short] = [1.5, 0.75];
+  const m = (p, q) => [c * c * p + s * s * q, c * s * (p - q), s * s * p + c * c * q]; // symmetric
+  const [a, b, d] = m(long, short);
+  const [A, B, D] = m(1 / long, 1 / short);
+  const W = Math.ceil(Math.abs(a) * w + Math.abs(b) * h);
+  const H = Math.ceil(Math.abs(b) * w + Math.abs(d) * h);
+  const back = (x, y) => [A * (x - W / 2) + B * (y - H / 2) + w / 2, B * (x - W / 2) + D * (y - H / 2) + h / 2];
+  const out = new Float32Array(W * H);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      let [X, Y] = back(x + 0.5, y + 0.5);
+      X = Math.max(0, Math.min(w - 1.001, X - 0.5));
+      Y = Math.max(0, Math.min(h - 1.001, Y - 0.5));
+      const i = (Y | 0) * w + (X | 0);
+      const [fx, fy] = [X - (X | 0), Y - (Y | 0)];
+      out[y * W + x] = (data[i] * (1 - fx) + data[i + 1] * fx) * (1 - fy) + (data[i + w] * (1 - fx) + data[i + w + 1] * fx) * fy;
+    }
+  }
+  return { data: out, w: W, h: H, back };
+}
+
+function join(lists) {
+  const codes = new Uint8Array(lists.reduce((sum, l) => sum + l.codes.length, 0));
+  let at = 0;
+  for (const l of lists) {
+    codes.set(l.codes, at);
+    at += l.codes.length;
+  }
+  const all = (name) => Float32Array.from(lists.flatMap((l) => [...l[name]]));
+  return { x: all('x'), y: all('y'), size: all('size'), codes };
+}
+
 // Spots of one photo, in outline pixels; on the object, or (whole: true) anywhere.
-export function findSpots({ width, height, box, clear, tex, rgba, whole }) {
-  let found;
-  if (whole) {
-    found = detect(greyOf({ rgba, width }, 0, 0, width, height), () => true, MOST);
-  } else {
-    const x0 = Math.max(0, Math.floor((box.x0 - 4 - tex.x) * tex.scale));
-    const y0 = Math.max(0, Math.floor((box.y0 - 4 - tex.y) * tex.scale));
-    const picture = greyOf(tex, x0, y0, Math.min(tex.width - x0, Math.ceil((box.x1 - box.x0 + 9) * tex.scale)), Math.min(tex.height - y0, Math.ceil((box.y1 - box.y0 + 9) * tex.scale)));
-    const factor = picture.factor * tex.scale;
-    const [left, top] = [tex.x + x0 / tex.scale, tex.y + y0 / tex.scale];
-    const on = (x, y, size) => sample(clear, width, height, left + x / factor, top + y / factor) > 1 + size / factor;
-    found = detect(picture, on, MOST);
-    found.x = found.x.map((v) => left + v / factor);
-    found.y = found.y.map((v) => top + v / factor);
+// slanted: search closely for surfaces seen at a slant, too.
+export function findSpots({ width, height, box, clear, tex, rgba, whole, slanted }) {
+  const x0 = whole ? 0 : Math.max(0, Math.floor((box.x0 - 4 - tex.x) * tex.scale));
+  const y0 = whole ? 0 : Math.max(0, Math.floor((box.y0 - 4 - tex.y) * tex.scale));
+  const [left, top, scale] = whole ? [0, 0, 1] : [tex.x + x0 / tex.scale, tex.y + y0 / tex.scale, tex.scale];
+  const look = (limit) => (whole
+    ? greyOf({ rgba, width }, 0, 0, width, height, limit)
+    : greyOf(tex, x0, y0, Math.min(tex.width - x0, Math.ceil((box.x1 - box.x0 + 9) * scale)), Math.min(tex.height - y0, Math.ceil((box.y1 - box.y0 + 9) * scale)), limit));
+  // One search; `back` leads from the searched picture to the unstretched one.
+  const search = (picture, factor, most, back = (x, y) => [x, y]) => {
+    const place = (x, y) => back(x, y).map((v, k) => [left, top][k] + v / factor);
+    const allowed = (x, y, size) => whole || sample(clear, width, height, ...place(x, y)) > 1 + size / factor;
+    const found = detect(picture, allowed, most);
+    found.x.forEach((x, i) => ([found.x[i], found.y[i]] = place(x, found.y[i])));
     found.size = found.size.map((v) => v / factor);
+    return found;
+  };
+  const picture = look();
+  let found = search(picture, picture.factor * scale, MOST);
+  if (slanted) {
+    const small = look(SLANTED);
+    found = join([found, ...[0, 1, 2, 3].map((k) => {
+      const view = stretched(small, (k * Math.PI) / 4);
+      return search(view, small.factor * scale, MOST / 2, view.back);
+    })]);
   }
   return { ...found, bits: digest(found.codes) };
 }
 
+// Returns { scene, clues }: scene as for build() in reconstruct.js, or null; clues: how
+// many spots a photo has (typically), how many photos share spots with another one,
+// how many could be put together.
 export async function arrange(rounds, options, progress, crew) {
+  const clues = { spots: 0, linked: 0, placed: 0 };
   // What a hand covers is unknown: it neither shows the object nor its edge.
   const photos = rounds.flatMap(({ photos: list, first, fovLong }) =>
     list.map((p, i) => {
@@ -85,7 +168,7 @@ export async function arrange(rounds, options, progress, crew) {
     }),
   );
   const useful = photos.filter((p) => p.box);
-  if (useful.length < 6) return null;
+  if (useful.length < 6) return { scene: null, clues };
 
   // First with spots on the object. If it is plain, whatever stands around it helps,
   // provided that was photographed from different sides too.
@@ -93,35 +176,70 @@ export async function arrange(rounds, options, progress, crew) {
   let most = 0;
   const around = rounds.every((r) => !r.fixed) && useful.every((p) => p.rgba);
   for (const whole of around ? [false, true] : [false]) {
-    const label = whole ? 'Die Umgebung wird verglichen' : 'Markante Stellen werden gesucht';
-    const from = whole ? 0.6 : 0;
-    progress(label, from);
-    const jobs = crew.split(useful.map((p, i) => ({ i, width: p.width, height: p.height, whole, ...(whole ? { rgba: p.rgba } : { box: p.box, clear: p.clear, tex: p.tex }) })));
-    const spots = [];
-    for (const [k, list] of (await crew.run('spots', jobs)).entries()) list.forEach((s, j) => (spots[jobs[k][j].i] = s));
+    // The second time all of this is one step.
+    const say = (step, from, to) => (f) => (whole ? progress('around', from + (to - from) * f) : progress(step, f));
+    const [search, check, place] = [say('spots', 0, 0.25), say('compare', 0.25, 0.4), say('places', 0.4, 1)];
+    search(0);
+    const jobs = useful.map((p) => ({ width: p.width, height: p.height, whole, ...(whole ? { rgba: p.rgba } : { box: p.box, clear: p.clear, tex: p.tex }) }));
+    const spots = await crew.run('spots', jobs, search);
+    const link = async (list, pairs, tell) => {
+      const slim = list.map(({ x, y, codes, bits, focal, cx, cy }) => ({ x, y, codes, bits, focal, cx, cy }));
+      const matches = (await crew.run('compare', crew.split(pairs).map((part) => ({ pairs: part })), tell, { photos: slim, limit: LIMIT, still: whole })).flat();
+      return matches.sort((a, b) => a.a - b.a || a.b - b.b); // same result however many workers
+    };
     const seen = useful.map((p, i) => ({ ...spots[i], focal: p.focal, cx: p.width / 2, cy: p.height / 2, group: p.group, loose: p.loose }));
-    progress('Die Fotos werden verglichen', from + 0.2);
-    const pairs = candidates(seen);
-    const slim = seen.map(({ x, y, codes, bits, focal, cx, cy }) => ({ x, y, codes, bits, focal, cx, cy }));
-    const matches = (await crew.run('compare', crew.split(pairs).map((part) => ({ photos: slim, pairs: part, limit: LIMIT, still: whole })))).flat();
-    matches.sort((a, b) => a.a - b.a || a.b - b.b); // same result however many workers
-    progress('Aufnahmeorte werden berechnet', from + 0.35);
+    check(0);
+    const matches = await link(seen, candidates(seen), check);
+    place(0);
+    clues.spots = Math.max(clues.spots, median(spots.map((o) => o.x.length)));
+    clues.linked = Math.max(clues.linked, new Set(matches.flatMap((m) => [m.a, m.b])).size);
     // Photo files often tell the focal length. If not: try several.
-    const own = seen.map(({ x, y, focal, cx, cy, group, loose }) => ({ x, y, focal, cx, cy, group, loose }));
+    const bare = (list) => list.map(({ x, y, focal, cx, cy, group, loose }) => ({ x, y, focal, cx, cy, group, loose }));
+    const own = bare(seen);
     const zooms = useful.every((p) => p.known) ? [1] : [1, ...ZOOMS.map((fov) => Math.max(own[0].cx, own[0].cy) / Math.tan((fov * RAD) / 2) / own[0].focal).filter((z) => Math.abs(Math.log(z)) > 0.2)];
-    const attempt = async (list, quick) => {
-      const tries = await crew.run('map', list.map((zoom) => ({ photos: own, matches, limit: LIMIT, zoom, quick })));
+    const attempt = async (list, quick, tell) => {
+      const tries = await crew.run('map', list.map((zoom) => ({ zoom })), tell, { photos: own, matches, limit: LIMIT, quick });
       return tries.filter(Boolean).sort((p, q) => q.agreement - p.agreement);
     };
-    const promising = zooms.length > 2 ? (await attempt(zooms, true)).slice(0, 2).map((t) => t.zoom) : zooms;
-    for (const found of await attempt(promising, false)) {
+    let promising = zooms;
+    if (zooms.length > 2) {
+      // Go on from the picture angle each try has arrived at; often it is the same.
+      const tries = await attempt(zooms, true, (f) => place(0.35 * f));
+      const reached = tries.map(({ poses, agreement }) => {
+        const k = poses.findIndex(Boolean);
+        return { zoom: poses[k].focal / own[k].focal, agreement };
+      });
+      promising = [];
+      for (const { zoom, agreement } of reached) {
+        if (promising.length < 2 && agreement > 0.85 * reached[0].agreement && promising.every((z) => Math.abs(Math.log(z / zoom)) > 0.08)) promising.push(zoom);
+      }
+      if (!promising.length) promising = [1];
+    }
+
+    const all = await attempt(promising, false, (f) => place(promising === zooms ? 0.95 * f : 0.35 + 0.6 * f));
+
+    // Photos left over are often slanted views. Look at them more closely.
+    const left = all.length ? useful.flatMap((_, i) => (all[0].poses[i] ? [] : [i])) : [];
+    if (!whole && left.length > 1 && all[0].placed >= useful.length * 0.3) {
+      progress('slanted', 0);
+      const closer = await crew.run('spots', left.map((i) => ({ ...jobs[i], slanted: true })), (f) => progress('slanted', 0.4 * f));
+      const again = [...seen];
+      left.forEach((i, k) => (again[i] = { ...seen[i], ...closer[k] }));
+      const fresh = await link(again, candidates(again, 10, left), (f) => progress('slanted', 0.4 + 0.3 * f));
+      const kept = matches.filter((m) => !left.includes(m.a) && !left.includes(m.b));
+      const zoom = median(all[0].poses.flatMap((p, i) => (p ? [p.focal / useful[i].focal] : [])));
+      const [better] = await crew.run('map', [{ photos: bare(again), matches: [...kept, ...fresh], limit: LIMIT, zoom }], (f) => progress('slanted', 0.7 + 0.3 * f));
+      if (better && better.placed > all[0].placed) all.unshift(better);
+    }
+    for (const found of all) {
       const result = found.placed >= 6 ? scene(useful, photos.length, { ...found, whole }) : null;
+      clues.placed = Math.max(clues.placed, found.placed);
       const value = result ? result.views.length * result.fit ** 2 : 0;
       if (value > most) [best, most] = [result, value];
-      if (best && best.fit > FITS && best.views.length >= useful.length * 0.7) return best;
+      if (best && best.fit > FITS && best.views.length >= useful.length * 0.7) return { scene: best, clues };
     }
   }
-  return best;
+  return { scene: best, clues };
 }
 
 // Brings everything into handy coordinates (object at the origin, Y up, typical
@@ -145,7 +263,6 @@ function scene(photos, total, { poses, points, error, whole }) {
   const I = invertSymmetric(A);
   if (!I) return null;
   const middle = [I[0] * b[0] + I[1] * b[1] + I[2] * b[2], I[1] * b[0] + I[3] * b[1] + I[4] * b[2], I[2] * b[0] + I[4] * b[1] + I[5] * b[2]];
-  const median = (list) => [...list].sort((p, q) => p - q)[list.length >> 1];
   const depth = (v) => times(v.R, middle)[2] + v.t[2];
   views = views.filter((v) => depth(v) > 0);
   if (views.length < 6) return null;
@@ -202,7 +319,10 @@ function scene(photos, total, { poses, points, error, whole }) {
   const rough = carve(views.filter((v) => v.carves), ball, 64, () => {});
   const space = extent(rough);
   if (!space) return null;
-  const fit = coverage(views, rough);
+  // Outlines that had to be left out for not fitting count against it as well; a few
+  // are normal, recognition is not always right.
+  const strange = views.filter((v) => !v.carves).length / views.length;
+  const fit = coverage(views, rough) * (1 - Math.max(0, strange - 0.1));
 
   const placed = new Set(views.map((v) => v.number));
   const eyes = views.map((v) => v.eye);

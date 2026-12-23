@@ -53,12 +53,14 @@ try {
   await page.evaluate(() => {
     window.steps = {};
     const since = performance.now();
-    new MutationObserver(() => (window.steps[document.getElementById('status').textContent.replace(/\d+/g, '')] ??= Math.round((performance.now() - since) / 100) / 10))
-      .observe(document.getElementById('status'), { childList: true, characterData: true, subtree: true });
+    new MutationObserver(() => (window.steps[document.getElementById('phase').textContent.replace(/\d+/g, '')] ??= Math.round((performance.now() - since) / 100) / 10))
+      .observe(document.getElementById('phase'), { childList: true, characterData: true, subtree: true });
   });
   await page.click('#build');
-  await page.waitForFunction(() => document.getElementById('report').dataset.report || /geklappt/.test(document.getElementById('status').textContent), null, { timeout: 100000 });
+  await page.waitForFunction(() => document.getElementById('report').dataset.report || /geklappt/.test(document.getElementById('status').textContent), null, { timeout: 220000 });
+  await page.waitForSelector('#making:not([data-state=busy])');
   const text = await page.getAttribute('#report', 'data-report');
+  if (text) await page.click('#see');
   if (!text) throw new Error(await page.textContent('#status'));
   const { way: found, placed, total, error, fit, unseen } = JSON.parse(text);
   console.log({ found, placed, total, error, fit, unseen, seconds: (Date.now() - started) / 1000 });

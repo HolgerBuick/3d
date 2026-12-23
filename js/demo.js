@@ -4,7 +4,9 @@
 import * as THREE from 'three';
 import { makeCamera } from './geometry.js';
 
-export function pattern(busy) {
+// extras: number of different motifs strewn over it (for tests); bands: with the rows of
+// dots, which look the same all round.
+export function pattern(extras = 0, bands = true) {
   const canvas = document.createElement('canvas');
   canvas.width = 2048;
   canvas.height = 512;
@@ -15,7 +17,7 @@ export function pattern(busy) {
   c.fillRect(0, 40, 2048, 60);
   c.fillRect(0, 420, 2048, 50);
   c.fillStyle = '#fff3d6';
-  for (let i = 0; i < 32; i++) {
+  for (let i = 0; bands && i < 32; i++) {
     c.beginPath();
     c.arc(32 + i * 64, 70, 14, 0, 7);
     c.fill();
@@ -27,11 +29,11 @@ export function pattern(busy) {
     c.fillStyle = ['#fff3d6', '#f1c40f', '#fff3d6', '#f7b2c4'][i];
     c.fillText(word, 256 + i * 512, 265, 420);
   });
-  if (busy) {
-    // Something different everywhere, like most real things (for tests).
+  if (extras) {
+    // Something different everywhere, like many real things.
     let seed = 5;
     const random = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
-    for (let i = 0; i < 260; i++) {
+    for (let i = 0; i < extras; i++) {
       c.save();
       c.translate(random() * 2048, random() * 512);
       c.rotate(random() * 6.3);
@@ -50,11 +52,11 @@ export function pattern(busy) {
 }
 
 // Outer wall (with pattern), rim, inside and floor of an open mug.
-export function mug(busy = false, plain = false) {
+export function mug(extras = 0, { plain = false, bands = true } = {}) {
   const group = new THREE.Group();
   const paint = (options) => new THREE.MeshLambertMaterial(options);
   const ring = (points, material) => group.add(new THREE.Mesh(new THREE.LatheGeometry(points.map(([r, y]) => new THREE.Vector2(r, y)), 128), material));
-  group.add(new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.085, 0.22, 128, 1, true), paint(plain ? { color: 0xc0392b } : { map: pattern(busy) })));
+  group.add(new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.085, 0.22, 128, 1, true), paint(plain ? { color: 0xc0392b } : { map: pattern(extras, bands) })));
   ring([[0, -0.11], [0.085, -0.11]], paint({ color: 0xc0392b, side: THREE.DoubleSide }));
   ring([[0.1, 0.11], [0.092, 0.11]], paint({ color: 0xfff3d6, side: THREE.DoubleSide }));
   ring([[0.092, 0.11], [0.078, -0.095], [0, -0.095]], paint({ color: 0xf4c95d, side: THREE.DoubleSide }));

@@ -35,7 +35,7 @@ let wakeLock = null;
 
 // ---------- Keeping the work safe ----------
 
-const SETTINGS = ['sensitivity', 'hollow', 'deepen', 'flatTop', 'flatBottom', 'zoom', 'direction', 'resolution', 'method'];
+const SETTINGS = ['sensitivity', 'hollow', 'deepen', 'flatTop', 'flatBottom', 'zoom', 'direction', 'resolution'];
 let attempt = 0; // 0: not building; otherwise how often this build was started
 let restored = false;
 let saving = Promise.resolve();
@@ -47,6 +47,7 @@ function save() {
     const all = rounds.flatMap((r) => [...r.photos, r.background].filter(Boolean));
     const work = {
       attempt,
+      method: $('method').value,
       settings: Object.fromEntries(SETTINGS.map((id) => [id, $(id).type === 'checkbox' ? $(id).checked : $(id).value])),
       rounds: rounds.map(({ photos, background, tilt, point, planned, example, kind }) => ({
         photos: photos.map((p) => (p.id ??= newId())), background: background && (background.id ??= newId()), tilt, point, planned, example, kind,
@@ -103,6 +104,7 @@ async function restore() {
   rounds = found;
   round = rounds.at(-1);
   for (const [id, value] of Object.entries(work.settings)) if ($(id)) $(id)[$(id).type === 'checkbox' ? 'checked' : 'value'] = value;
+  $('method').value = work.method ?? 'smart';
   refresh();
   if (work.attempt && work.attempt < 3) {
     build(work.attempt + 1);
@@ -152,14 +154,21 @@ function study(photo, r) {
   return photo.study.done;
 }
 
+let failures = 0; // in a row; most often memory was short for a moment, or the connection
 async function find(photo, point, hands) {
   try {
     const { sure, hand } = await recognise(photo, point, hands);
     if (photo.study.point === point) Object.assign(photo, { sure, hand }); // else asked again meanwhile
+    failures = 0;
   } catch (error) {
     console.warn(error);
-    $('method').value = 'plain';
-    $('status').textContent = 'Die Objekterkennung ließ sich nicht laden (Internet?). Die App vergleicht stattdessen mit dem Hintergrund.';
+    if (++failures < 3) {
+      await releaseRecogniser();
+      await new Promise((resume) => setTimeout(resume, 1000));
+      return find(photo, point, hands);
+    }
+    if (photo.study?.point === point) photo.study = null; // the next one to ask tries again
+    $('status').textContent = 'Die Objekterkennung ließ sich gerade nicht laden (Internet?). Die App versucht es später noch einmal.';
   }
 }
 
@@ -174,7 +183,7 @@ async function prepare() {
       if (!r || attempt) break;
       const photo = r.photos.find((p) => !p.sure);
       await study(photo, r);
-      if (!photo.sure && photo.study.point === r.point) break; // did not work
+      if (!photo.sure && !photo.study) break; // did not work
       save();
     }
   } finally {
@@ -260,7 +269,7 @@ async function outlines(r, tell) {
     await study(photo, { ...r, point });
     const again = mask(photo, r);
     const area = again.reduce((a, b) => a + b, 0);
-    if (Math.abs(Math.log((area + 1) / usual)) < Math.abs(Math.log((areas[i] + 1) / usual))) masks[i] = again;
+    if (photo.sure && Math.abs(Math.log((area + 1) / usual)) < Math.abs(Math.log((areas[i] + 1) / usual))) masks[i] = again;
     else photo.sure = before;
   }
   if (r.photos.every((photo) => photo.sure)) {
@@ -448,10 +457,11 @@ $('demo').onclick = async () => {
 $('clear').onclick = () => {
   rounds = [];
   round = null;
+  $('method').value = 'smart'; // the photo of the empty place is gone, too
   refresh();
 };
 $('sensitivity').oninput = $('method').onchange = drawPreview;
-for (const id of SETTINGS) $(id).addEventListener('change', save);
+for (const id of [...SETTINGS, 'method']) $(id).addEventListener('change', save);
 
 // ---------- Camera ----------
 
@@ -768,6 +778,7 @@ async function build(count) {
   stayAwake();
   try {
     await save();
+    failures = 0;
     const input = [];
     let clipped = 0;
     let number = 0;
@@ -782,6 +793,9 @@ async function build(count) {
         if (stopped) throw new Stopped();
         making.tell('find', (0.9 * (first + i - 1)) / total, `Foto ${first + i} von ${total}`);
       });
+      // Guessing the outlines from the background works on a plate, but hardly elsewhere:
+      // that would only end in a useless model after a long wait.
+      if (smart(r) && r.kind !== 'plate' && !r.background && r.photos.some((p) => !p.sure)) throw new Error('Die Objekterkennung ließ sich nicht laden. Deine Fotos sind noch da. Prüfe die Internetverbindung, schließe andere Apps und tippe dann noch einmal auf „3D-Modell erstellen“.');
       for (const [i, photo] of r.photos.entries()) {
         number++;
         photoOf.set(number, photo);
@@ -880,7 +894,7 @@ async function shareOverview(button) {
     const { cameras, focal, ...report } = last?.report ?? {};
     const canvas = overview(photos, report.dropped ?? [], [
       last ? `${last.title}. ${last.text}` : 'Noch nicht berechnet.',
-      `Aufnahme: ${rounds.map((r) => `${r.kind} ${r.photos.length} × ${r.photos[0]?.width}×${r.photos[0]?.height}`).join(', ')}`,
+      `Aufnahme: ${rounds.map((r) => `${r.kind} ${r.photos.length} × ${r.photos[0]?.width}×${r.photos[0]?.height}, Umrisse ${r.photos.filter((p) => smart(r) && p.sure).length} mit KI`).join(', ')}`,
       JSON.stringify(last?.report ? report : last?.clues ?? {}, (_, v) => (typeof v === 'number' ? Math.round(v * 1000) / 1000 : v)),
       ...(last ? [making.times().join(', ')] : []),
       `${navigator.userAgent}, Kerne ${navigator.hardwareConcurrency}, Speicher ${navigator.deviceMemory ?? '?'} GB, ${(await globalThis.caches?.keys())?.join(' ') ?? ''}`,

@@ -37,7 +37,10 @@ export async function recognise({ rgba, width, height }, point, hands) {
   const photo = { rgba, width, height };
   if (!unable) {
     try {
-      return await ask({ photo, point, hands });
+      return await ask({ photo, point, hands }).catch((error) => {
+        console.warn(error); // often only for a moment
+        return ask({ photo, point, hands });
+      });
     } catch (error) {
       console.warn(error);
       const found = await here.look(photo, point, hands);

@@ -310,15 +310,108 @@ export function settle({ fog: from, views, poses, steps, samples, wait = 15, pac
 
 // ---------- The beginning ----------
 
+// Outlines as seen from straight above, if they lay flat on the table and the camera
+// looked down on it at the height angle: how much of the thing lies in which direction
+// from its middle, near it, further out and far away.
+const PARTS = 72;
+const RINGS = 5;
+function fromAbove({ size, on, cx, cy, step }, height) {
+  const [s, c] = [Math.sin(height), Math.cos(height)];
+  const list = [];
+  let [mx, my, sum] = [0, 0, 0];
+  for (let p = 0; p < on.length; p++) {
+    if (on[p] < 0.1) continue;
+    const y = cy + (((p / size) | 0) + 0.5 - size / 2) * step;
+    const down = y * c + s;
+    if (down < 0.12) return null; // the horizon
+    const x = (cx + ((p % size) + 0.5 - size / 2) * step) / down;
+    const z = (c - s * y) / down;
+    const w = on[p] / down ** 3; // what is far away covers less of the photo
+    list.push([x, z, w]);
+    [mx, my, sum] = [mx + w * x, my + w * z, sum + w];
+  }
+  [mx, my] = [mx / sum, my / sum];
+  const wide = Math.sqrt(list.reduce((a, [x, z, w]) => a + w * ((x - mx) ** 2 + (z - my) ** 2), 0) / sum);
+  const rings = new Float32Array(PARTS * RINGS);
+  for (const [x, z, w] of list) {
+    const far = Math.hypot(x - mx, z - my) / wide;
+    const a = ((Math.atan2(z - my, x - mx) / (2 * Math.PI) + 1) * PARTS) % PARTS;
+    const ring = Math.min(RINGS - 1, Math.floor(far * 2.2));
+    // Spread out a little, small shifts are normal.
+    for (let k = -2; k <= 3; k++) rings[ring * PARTS + ((Math.floor(a) + k + PARTS) % PARTS)] += (w * far * Math.exp(-((Math.floor(a) + k - a) ** 2) / 3)) / sum;
+  }
+  const long = Math.hypot(...rings);
+  return rings.map((x) => x / long);
+}
+
+// By how much the thing was turned between two photos, for every step how well (0..1)
+// the outlines seen from above agree.
+function likeness(from, to) {
+  return Float32Array.from({ length: PARTS }, (_, k) => {
+    let sum = 0;
+    for (let r = 0; r < RINGS; r++) for (let a = 0; a < PARTS; a++) sum += from[r * PARTS + a] * to[r * PARTS + ((a + k) % PARTS)];
+    return sum;
+  });
+}
+
+const signed = (k) => (((k + PARTS / 2) % PARTS) - PARTS / 2) * ((2 * Math.PI) / PARTS);
+
+// The step between two photos taken one after the other, and how sure that is. Nobody
+// turns much further than 70 degrees from photo to photo.
+function stepBetween(from, to) {
+  const like = likeness(from, to);
+  let [turn, sure] = [0, -1];
+  for (let k = 0; k < PARTS; k++) {
+    const a = signed(k);
+    if (Math.abs(a) < 72 * RAD && like[k] - 0.02 * Math.abs(a) > sure) [turn, sure] = [a, like[k] - 0.02 * Math.abs(a)];
+  }
+  return { turn, sure };
+}
+
+// The turns of photos in a row, from the first one on. null if it cannot be so.
+export function turnsOf(views, height) {
+  const seen = views.map((v) => fromAbove(v, height));
+  if (seen.includes(null)) return null;
+  let turn = 0;
+  return seen.map((to, i) => (i ? (turn += stepBetween(seen[i - 1], to).turn) : 0));
+}
+
+const HEIGHTS = [28, 42, 58]; // degrees, from which people look down on a table
+
+// Photos in a row that show the thing lying on the same side: [[number, …], …], the
+// longest first. The first photo after laying it down differently fits badly, or it
+// seems turned the other way than all the others. `weak`: where a run may still have to
+// be cut in two.
+export function runsOf(views) {
+  const seen = HEIGHTS.map((h) => views.map((v) => fromAbove(v, h * RAD)));
+  const steps = views.map((_, i) => seen.reduce((best, one) => {
+    const step = i && one[i - 1] && one[i] ? stepBetween(one[i - 1], one[i]) : best;
+    return step.sure > best.sure ? step : best;
+  }, { turn: 0, sure: 0 }));
+  const same = Math.max(0.76, middle(steps.slice(1).map((s) => s.sure)) - 0.1);
+  const usual = middle(steps.slice(1).filter((s) => s.sure >= same).map((s) => s.turn).concat(0));
+  const list = [];
+  steps.forEach(({ turn, sure }, i) => {
+    const back = Math.abs(usual) > 8 * RAD && turn * Math.sign(usual) < 3 * RAD;
+    if (!i || sure < same || back) list.push([]);
+    list.at(-1).push(i);
+  });
+  return list.filter((run) => run.length >= 5).sort((p, q) => q.length - p.length).map((run) => {
+    const inside = run.slice(5, -4);
+    const weak = inside.length ? inside.reduce((a, i) => (steps[i].sure < steps[a].sure ? i : a)) : null;
+    return Object.assign(run, { weak: weak !== null && steps[weak].sure < same + 0.06 ? weak : null });
+  });
+}
+
 // The object stands on a table and is turned there, or somebody walks around it: seen
-// from the height angle, by `turn` more with every photo.
+// from the height angle, by `turn` more with every photo, or by the turns in a list.
 function onTable(views, height, turn) {
   const [s, c] = [Math.sin(height), Math.cos(height)];
   const above = (v) => -v.cy * c - s;
   const [first] = views;
   const far = 1.24 / ((first.size * first.step) / 1.25);
   return views.map((v, k) => {
-    const [sa, ca] = [Math.sin(k * turn), Math.cos(k * turn)];
+    const [sa, ca] = [Math.sin(turn[k] ?? k * turn), Math.cos(turn[k] ?? k * turn)];
     const z = (far * above(first)) / above(v);
     return { R: product([1, 0, 0, 0, -c, s, 0, -s, -c], [ca, 0, sa, 0, 1, 0, -sa, 0, ca]), t: [v.cx * z, v.cy * z, z] };
   });
@@ -337,7 +430,7 @@ function toneOf(views) {
 }
 
 // One supposition about photos taken one after the other, for settle() to try.
-export const suppose = ({ views, height, turn, steps }) => ({ fog: fog(16, toneOf(views)), views, poses: onTable(views, height * RAD, turn * RAD), steps, samples: 24, wait: 15, pace: 0.02 });
+export const suppose = ({ views, height, turn, steps }) => ({ fog: fog(16, toneOf(views)), views, poses: onTable(views, height * RAD, Array.isArray(turn) ? turn : turn * RAD), steps, samples: 24, wait: 15, pace: 0.02 });
 
 // ---------- Any other photo ----------
 
@@ -452,6 +545,7 @@ export function marry({ fog: shape, views, turns, far }) {
 
 const PATIENCE = 240; // seconds to look for more photos; a slow phone shall finish too
 const HOPELESS = 0.05; // not even photos in a row agree about a shape
+const WORST = 0.11; // share of what a photo shows; one that is further off does the shape more harm than good
 const UNDECIDED = 0.85; // turned the other way round explains them almost as well: nothing is known
 
 const middle = (list) => [...list].sort((p, q) => p - q)[list.length >> 1];
@@ -460,18 +554,23 @@ const spaced = (list, most) => (list.length <= most ? list : Array.from({ length
 
 // photos: with mask, rgba, box, focal, in the order they were taken. Returns { poses: per
 // photo { R, t, focal } or null, error, fog } or null if nothing convincing was found.
-export async function byLooks(photos, crew, tell = () => {}, log = () => {}) {
+export async function byLooks(photos, crew, say = () => {}, log = () => {}) {
+  let done = 0;
+  const tell = (f) => say((done = Math.max(done, f)));
   const n = photos.length;
   if (n < 8) return null;
   const views = photos.map((p) => small(p, 20));
   const coarse = photos.map((p) => small(p, 10));
+  const sharp = photos.map((p) => small(p, 32));
   const size = (model) => model.poses.size;
+  const shown = middle(views.map(({ on, colour }) => (on.reduce((a, b) => a + b, 0) + 0.5 * colour.reduce((a, b) => a + Math.abs(b), 0)) / on.length));
+  const worst = WORST * shown;
   const end = performance.now() + PATIENCE * 1000;
 
   // The beginning: photos in a row. How fast it was turned is unknown, and which way.
   const begin = async (rows, say) => {
-    const tries = rows.flatMap((row) => [30, 55].flatMap((height) => [-40, -24, -11, 11, 24, 40].map((turn) => ({ row, height, turn }))));
     const part = (row) => row.map((i) => views[i]);
+    const tries = rows.flatMap((row) => [30, 55].flatMap((height) => [-40, -24, -11, 11, 24, 40].map((turn) => ({ row, height, turn }))));
     const quick = await crew.run('settle', tries.map((o) => suppose({ height: o.height, turn: o.turn, views: part(o.row), steps: 60 })), (f) => say(0.6 * f));
     const order = tries.map((o, k) => ({ ...o, ...quick[k] })).sort((p, q) => mean(p.errors) - mean(q.errors)).slice(0, 8);
     const longer = (await crew.run('settle', order.map((o) => ({ fog: o.fog, views: part(o.row), poses: o.poses, steps: 110, samples: 24, wait: 0 })), (f) => say(0.6 + 0.4 * f))).map((r, k) => ({ ...order[k], ...r }));
@@ -483,11 +582,45 @@ export async function byLooks(photos, crew, tell = () => {}, log = () => {}) {
     return { fog: best.fog, poses: new Map(best.row.map((i, k) => [i, best.poses[k]])), good, doubt, limit: 1.8 * good };
   };
 
+  // The same if the outlines tell how far it was turned: then all photos in the run at once.
+  const beginRun = async (run, say) => {
+    const row = spaced(run, 11);
+    const part = row.map((i) => views[i]);
+    const tries = HEIGHTS.flatMap((height) => {
+      const turns = turnsOf(run.map((i) => views[i]), height * RAD);
+      return turns ? [1, -1].map((way) => ({ height, way, turns: turns.map((a) => a * way) })) : [];
+    });
+    if (!tries.length) return null;
+    const quick = await crew.run('settle', tries.map((o) => suppose({ height: o.height, turn: row.map((i) => o.turns[run.indexOf(i)]), views: part, steps: 90 })), (f) => say(0.6 * f));
+    const order = tries.map((o, k) => ({ ...o, ...quick[k] })).sort((p, q) => mean(p.errors) - mean(q.errors));
+    const chosen = [1, -1].flatMap((way) => order.filter((o) => o.way === way).slice(0, 2));
+    const longer = (await crew.run('settle', chosen.map((o) => ({ fog: o.fog, views: part, poses: o.poses, steps: 110, samples: 24, wait: 0 })), (f) => say(0.6 + 0.3 * f))).map((r, k) => ({ ...chosen[k], ...r }));
+    longer.sort((p, q) => mean(p.errors) - mean(q.errors));
+    const [best] = longer;
+    const good = mean(best.errors);
+    const other = longer.find((o) => o.way !== best.way);
+    const model = { fog: best.fog, poses: new Map(row.map((i, k) => [i, best.poses[k]])), good, doubt: good / mean(other.errors), limit: 1.8 * good };
+    log({ run: [run[0], run.at(-1)], good, doubt: model.doubt, tries: longer.map((o) => [o.height, o.way, mean(o.errors)]) });
+    // The rest of the run: turned further from the nearest one that is in.
+    const up = [0, -Math.cos(best.height * RAD), -Math.sin(best.height * RAD)];
+    for (const [k, i] of run.entries()) {
+      if (model.poses.has(i)) continue;
+      const near = row.reduce((a, o) => (Math.abs(o - i) < Math.abs(a - i) ? o : a));
+      const by = best.turns[k] - best.turns[run.indexOf(near)];
+      const pose = best.poses[row.indexOf(near)];
+      const start = centred(best.fog, coarse[i], product(rotation(up.map((x) => x * by)), pose.R), pose.t[2]);
+      if (start) model.poses.set(i, start);
+    }
+    for (const [i, e] of await improve(model, 60)) if (e > 1.6 * model.limit) model.poses.delete(i);
+    say(1);
+    return model;
+  };
+
   const improve = async (model, steps, side = 20, sharper = views, samples = 24, pace = 0.012) => {
     const used = [...model.poses.keys()].sort((a, b) => a - b);
     const [r] = await crew.run('settle', [{ fog: model.fog.side === side ? model.fog : resized(model.fog, side), views: used.map((i) => sharper[i]), poses: used.map((i) => model.poses.get(i)), steps, samples, wait: 0, pace }]);
     model.fog = r.fog;
-    model.limit = Math.min(1.8 * middle(r.errors), 3.4 * model.good);
+    model.limit = Math.min(1.8 * middle(r.errors), 3.4 * model.good, worst);
     used.forEach((i, k) => model.poses.set(i, r.poses[k]));
     return used.map((i, k) => [i, r.errors[k]]);
   };
@@ -539,11 +672,58 @@ export async function byLooks(photos, crew, tell = () => {}, log = () => {}) {
     return model;
   };
 
+  // Two models of the same thing, from different photos, become one.
+  const join = async (model, other, say) => {
+    if (other.good > 3 * model.good) return false;
+    const some = spaced([...other.poses.keys()], 6);
+    const far = middle([...model.poses.values()].map((p) => p.t[2]));
+    const [ways] = await crew.run('marry', [{ fog: model.fog, views: some.map((i) => coarse[i]), turns: some.map((i) => other.poses.get(i).R), far }]);
+    const mine = spaced([...model.poses.keys()], 9);
+    const results = await crew.run('settle', ways.map(({ poses }) => ({ views: [...mine, ...some].map((i) => views[i]), poses: [...mine.map((i) => model.poses.get(i)), ...poses], steps: 60, samples: 24, wait: 3, pace: 0.015 })), say, { fog: model.fog });
+    const order = results.map((r, k) => ({ ...r, Q: ways[k].Q, error: mean(r.errors) })).sort((p, q) => p.error - q.error);
+    log({ marry: order.map((o) => o.error) });
+    if (!(order[0]?.error < 2.5 * model.good)) return false;
+    let [best] = order;
+    // Front and back are often much alike. Then small things decide, seen more sharply.
+    const close = order.filter((o) => o.error < 1.35 * best.error).slice(0, 4);
+    if (close.length > 1) {
+      const finer = await crew.run('settle', close.map((o) => ({ fog: resized(o.fog, 28), views: [...mine, ...some].map((i) => sharp[i]), poses: o.poses, steps: 50, samples: 40, wait: 0, pace: 0.008 })));
+      finer.forEach((o, k) => (close[k].fine = mean(o.errors)));
+      log({ fine: close.map((o) => o.fine) });
+      close.sort((p, q) => p.fine - q.fine);
+      [best] = close;
+    }
+    if ((best.fine ?? best.error) > 1.8 * Math.max(model.good, other.good)) return false;
+    const Q = product(flipped(other.poses.get(some[0]).R), best.poses[mine.length].R);
+    for (const [i, pose] of other.poses) {
+      const known = some.indexOf(i);
+      const better = known < 0 ? centred(resized(best.fog, 12), coarse[i], product(pose.R, Q), far) : best.poses[mine.length + known];
+      if (better) model.poses.set(i, better);
+    }
+    mine.forEach((i, k) => model.poses.set(i, best.poses[k]));
+    model.fog = best.fog;
+    for (const [i, e] of await improve(model, 80)) if (e > 1.6 * model.limit) model.poses.delete(i);
+    return true;
+  };
+
   const everything = photos.map((_, i) => i);
   const length = Math.min(9, n);
   const rows = [0, ...(n >= 16 ? [Math.floor((n - length) / 2)] : [])].map((from) => everything.slice(from, from + length));
-  const first = await begin(rows, (f) => tell(0.2 * f));
+  const parts = [];
+  const runs = runsOf(views).slice(0, 4);
+  for (const [k, run] of runs.entries()) {
+    const one = await beginRun(run, (f) => tell((0.2 * (k + f)) / runs.length));
+    // Laid down differently at the weak place? Then two models agree far better than one.
+    const halves = [];
+    if (one && run.weak !== null) for (const part of [run.filter((i) => i < run.weak), run.filter((i) => i >= run.weak)]) halves.push(await beginRun(part, () => {}));
+    const better = halves.length && halves.every((h) => h && h.doubt < UNDECIDED) && mean(halves.map((h) => h.good)) < 0.75 * one.good;
+    parts.push(...(better ? halves : [one]).filter((o) => o && o.good < HOPELESS && o.doubt < UNDECIDED));
+  }
+  parts.sort((p, q) => size(q) - size(p));
+  let [first] = parts;
+  first ??= await begin(rows, (f) => tell(0.2 * f));
   if (first.good > HOPELESS || first.doubt > UNDECIDED) return null;
+  for (const other of parts.slice(1)) await join(first, other, () => {});
   const model = await grow(first, everything, (f) => tell(0.2 + 0.35 * f));
 
   // Perhaps it was laid on another side halfway: what is left makes a model of its own,
@@ -554,35 +734,15 @@ export async function byLooks(photos, crew, tell = () => {}, log = () => {}) {
     const rows = left.flatMap((_, k) => (k + 7 <= left.length ? [left.slice(k, k + 9)] : [])).sort((p, q) => (p.at(-1) - p[0]) / p.length - (q.at(-1) - q[0]) / q.length);
     const other = await grow(await begin(rows.slice(0, 2), (f) => tell(0.55 + 0.1 * f)), left, (f) => tell(0.65 + 0.12 * f));
     log({ other: size(other), good: other.good });
-    if (other.good < 3 * model.good) {
-      const some = spaced([...other.poses.keys()], 6);
-      const far = middle([...model.poses.values()].map((p) => p.t[2]));
-      const [ways] = await crew.run('marry', [{ fog: model.fog, views: some.map((i) => coarse[i]), turns: some.map((i) => other.poses.get(i).R), far }]);
-      const mine = spaced([...model.poses.keys()], 9);
-      const results = await crew.run('settle', ways.map(({ poses }) => ({ views: [...mine, ...some].map((i) => views[i]), poses: [...mine.map((i) => model.poses.get(i)), ...poses], steps: 60, samples: 24, wait: 3, pace: 0.015 })), (f) => tell(0.77 + 0.08 * f), { fog: model.fog });
-      const order = results.map((r, k) => ({ ...r, Q: ways[k].Q, error: mean(r.errors) })).sort((p, q) => p.error - q.error);
-      log({ marry: order.map((o) => o.error) });
-      if (order[0]?.error < 2.5 * model.good) {
-        const [best] = order;
-        const Q = product(flipped(other.poses.get(some[0]).R), best.poses[mine.length].R);
-        for (const [i, pose] of other.poses) {
-          const known = some.indexOf(i);
-          const better = known < 0 ? centred(resized(best.fog, 12), coarse[i], product(pose.R, Q), far) : best.poses[mine.length + known];
-          if (better) model.poses.set(i, better);
-        }
-        mine.forEach((i, k) => model.poses.set(i, best.poses[k]));
-        model.fog = best.fog;
-        for (const [i, e] of await improve(model, 80)) if (e > 1.6 * model.limit) model.poses.delete(i);
-        await grow(model, everything, (f) => tell(0.85 + 0.07 * f));
-      } else if (size(other) > size(model) && other.doubt < UNDECIDED) Object.assign(model, other);
-    }
+    if (!(await join(model, other, (f) => tell(0.77 + 0.08 * f)))) {
+      if (size(other) > size(model) && other.doubt < UNDECIDED) Object.assign(model, other);
+    } else await grow(model, everything, (f) => tell(0.85 + 0.07 * f));
   }
 
   tell(0.92);
-  const sharp = photos.map((p) => small(p, 32));
   for (const [i, e] of await improve(model, 50, 28, sharp, 40, 0.006)) if (e > 1.4 * model.limit) model.poses.delete(i);
   tell(1);
-  log({ placed: size(model), limit: model.limit });
+  log({ placed: size(model), limit: model.limit, shown });
   return { poses: photos.map((p, i) => (model.poses.has(i) ? { ...model.poses.get(i), focal: p.focal } : null)), error: model.limit / 1.8, fog: model.fog };
 }
 

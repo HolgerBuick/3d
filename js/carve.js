@@ -5,7 +5,9 @@ import { sample, signedDistance } from './calibrate.js';
 // views: [{ P, zoom, sdf, width, height, tolerance, open }]. Returns the voxel grid
 // { field, size, origin, step }: 0 = outside, 1 = inside, 0.5 = on the surface.
 // `open`: the object may reach beyond the edge of the picture.
-export function carve(views, { min, max }, resolution, progress) {
+// forgive: so many photos may be of another opinion. Thin things would vanish altogether
+// if a single one could take away what all others show.
+export function carve(views, { min, max }, resolution, progress, forgive = 0) {
   const extent = [0, 1, 2].map((a) => max[a] - min[a]);
   const step = Math.max(...extent) / resolution;
   // Extra layers all round stay empty, which closes the surface.
@@ -14,6 +16,7 @@ export function carve(views, { min, max }, resolution, progress) {
   const [nx, ny, nz] = size;
   const field = new Float32Array(nx * ny * nz);
   const blur = views.map((v) => 2 * Math.max(1, 2 * step * v.zoom)); // pixels
+  const lows = new Float32Array(forgive + 1); // the lowest values, the largest of them first
   let last = 0; // the photo that rejected the previous point often rejects this one
   for (let z = 2; z < nz - 2; z++) {
     const Z = origin[2] + z * step;
@@ -21,7 +24,7 @@ export function carve(views, { min, max }, resolution, progress) {
       const Y = origin[1] + y * step;
       for (let x = 2; x < nx - 2; x++) {
         const X = origin[0] + x * step;
-        let low = 1;
+        lows.fill(1);
         for (let k = 0; k < views.length; k++) {
           const i = (last + k) % views.length;
           const { P, sdf, width, height, tolerance, open } = views[i];
@@ -34,14 +37,18 @@ export function carve(views, { min, max }, resolution, progress) {
             if (beyond && open) continue;
             value = beyond ? 0 : 0.5 + (sample(sdf, width, height, u, v) + tolerance) / blur[i];
           }
-          if (value < low) low = value;
-          if (low <= 0) {
-            low = 0;
+          if (value < lows[0]) {
+            let at = 0;
+            for (; at < forgive && value < lows[at + 1]; at++) lows[at] = lows[at + 1];
+            lows[at] = value;
+          }
+          if (lows[0] <= 0) {
+            lows[0] = 0;
             last = i;
             break;
           }
         }
-        field[x + nx * (y + ny * z)] = low;
+        field[x + nx * (y + ny * z)] = lows[0];
       }
     }
     progress(z / nz);

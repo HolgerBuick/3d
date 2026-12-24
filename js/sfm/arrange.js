@@ -9,6 +9,8 @@ import { between } from './pose.js';
 import { isRound, turnedBody } from '../round.js';
 import { byLooks } from './looks.js';
 import { repair } from './repair.js';
+import { resting } from './resting.js';
+import { trimmed } from './trim.js';
 import { coverage, focus, judgeOutlines, refocus, solidOf, vote } from './outlines.js';
 import { around as aroundIt, ground, offTable } from './ground.js';
 import { cross, dot, flip, minus, product, times, unit } from './linear.js';
@@ -23,6 +25,7 @@ const LIMIT = 2; // pixels a match may be off
 const RAD = Math.PI / 180;
 const median = (list) => [...list].sort((p, q) => p - q)[list.length >> 1];
 export const FITS = 0.85; // see coverage()
+const CONVINCING = 0.94;
 const ZOOMS = [62, 38, 20]; // picture angles to try, degrees
 
 
@@ -187,10 +190,37 @@ export async function arrange(rounds, options, progress, crew) {
     tried = true;
     progress('looks', 0);
     // The main camera of phones sees some 65 degrees.
-    const usual = useful.map((p) => ({ ...p, focal: p.known ? p.focal : Math.max(p.width, p.height) / 2 / Math.tan(32.5 * RAD) }));
+    // Here the outlines are nearly all there is to go by: clean them first.
+    const list = useful.map((p) => ({ ...p }));
+    for (let k = 0; k < 2; k++) {
+      trimmed(list).forEach((mask, i) => {
+        const { width, height, hand } = list[i];
+        const whole = mask && largest(mask, width);
+        if (!whole || whole.reduce((a, b) => a + b, 0) < 0.4 * list[i].mask.reduce((a, b) => a + (b ? 1 : 0), 0)) return;
+        const clear = signedDistance(whole, width, height);
+        Object.assign(list[i], { mask: whole, clear, sdf: hand ? signedDistance(whole.map((m, j) => m | hand[j]), width, height) : clear, box: boundingBox(whole, width, height), maybe: null });
+      });
+    }
+    const usual = list.map((p) => ({ ...p, focal: p.known ? p.focal : Math.max(p.width, p.height) / 2 / Math.tan(32.5 * RAD) }));
     const found = await byLooks(usual, crew, (f) => progress('looks', f));
-    const place = found && locate(useful, { poses: found.poses, error: 1.5, standing: [0, 1, 0] });
-    const result = place && scene(useful, photos.length, { points: [], error: 1.5, whole: false, standing: false }, place);
+    if (!found) return;
+    const build = (poses) => {
+      const place = locate(list, { poses, error: 1.5, standing: [0, 1, 0] });
+      return place && scene(list, photos.length, { points: [], error: 1.5, whole: false, standing: false }, place);
+    };
+    let { poses } = found;
+    let result = build(poses);
+    // Wrong outlines cut away what others show. Leave out those that fit worst as long
+    // as the rest agrees better for it.
+    for (let k = 0; result && k < 4 && result.fit < CONVINCING && result.views.length >= 12; k++) {
+      const grid = carve(result.views.filter((v) => v.carves), result.space, 64, () => {});
+      const order = result.views.map((v) => ({ number: v.number, share: coverage([v], grid) })).sort((a, b) => a.share - b.share);
+      const worst = new Set(order.slice(0, Math.ceil(order.length * 0.12)).map((o) => o.number));
+      const fewer = poses.map((p, i) => (worst.has(list[i].number) ? null : p));
+      const next = build(fewer);
+      if (!next || next.fit < result.fit + 0.01) break;
+      [poses, result] = [fewer, next];
+    }
     if (!result) return;
     result.report.looks = true;
     clues.placed = Math.max(clues.placed, result.views.length);
@@ -218,7 +248,14 @@ export async function arrange(rounds, options, progress, crew) {
     // Hardly anything around it moves from photo to photo? Then the object was turned
     // and not walked around, and its surroundings only mislead.
     const firm = matches.filter((m) => m.b - m.a > 2 && m.pairs.length >= 40).map(({ R }) => Math.acos(Math.max(-1, Math.min(1, (R[0] + R[4] + R[8] - 1) / 2))));
-    if (whole && firm.length > useful.length && firm.filter((a) => a < 4 * RAD).length > 0.26 * firm.length) {
+    let still = whole && firm.length > useful.length && firm.filter((a) => a < 4 * RAD).length > 0.26 * firm.length;
+    // On a plain thing few photos share spots. If its surroundings rest as well, the
+    // long search for spots would be in vain.
+    const sharing = new Set(matches.map((m) => m.a * useful.length + m.b)).size;
+    if (!whole && around && useful.length >= 12 && sharing < 2.5 * useful.length) {
+      still = resting(useful);
+    }
+    if (still) {
       await imagined();
       if (best?.report.looks && best.fit > 0.75 && best.views.length >= Math.max(8, useful.length * 0.35)) return { scene: best, clues };
     }

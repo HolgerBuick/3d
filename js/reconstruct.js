@@ -48,7 +48,13 @@ export const work = {
 // throws an error with a reason and `clues`.
 export async function reconstruct(rounds, options, progress = () => {}, crew = makeCrew(work)) {
   const scene = await findCameras(rounds, options, progress, crew);
-  return build(scene, options, progress, crew);
+  try {
+    return await build(scene, options, progress, crew);
+  } catch (error) {
+    // Nothing is left of the shape. Perhaps there was a second opinion.
+    if (!scene.instead) throw error;
+    return build(scene.instead, options, progress, crew);
+  }
 }
 
 async function findCameras(rounds, options, progress, crew) {
@@ -94,8 +100,10 @@ async function findCameras(rounds, options, progress, crew) {
 
   // Too little pattern, or photos that do not belong together.
   const scene = await turntable();
-  if (scene && (!free || free.views.length < 8 || free.fit < FITS || scene.report.error < (share > 0.5 ? 1 : 2.2))) return scene;
-  if (free && free.views.length >= 6 && free.fit > 0.8) return free;
+  const usable = free && free.views.length >= 6 && free.fit > 0.8;
+  // Without any pattern a turntable is easily imagined: it has to be convincing.
+  if (scene && (!usable || !free.report.looks || scene.report.error < 1) && (!free || free.views.length < 8 || free.fit < FITS || scene.report.error < (share > 0.5 ? 1 : 2.2))) return { ...scene, instead: usable ? free : null };
+  if (usable) return free;
   throw Object.assign(problem ?? new Error(reason(clues, total)), { clues });
 }
 
@@ -114,7 +122,10 @@ function reason({ spots, linked, placed }, total) {
 //   cameras: [{ height, distance }] from which the flat ends are judged
 async function build({ views, space, floor, body, cameras, upright, neighbours, report }, options, progress, crew) {
   if (body) return round({ views, space, body, neighbours, report }, options, progress, crew);
-  const grid = carve(views.filter((v) => v.carves !== false), space, options.resolution, (f) => progress('shape', f));
+  const carving = views.filter((v) => v.carves !== false);
+  // Cameras found from outlines alone are never quite right.
+  const forgive = report.looks ? Math.round(carving.length * (report.fit > 0.95 ? 0 : 0.08)) : 0;
+  const grid = carve(carving, space, options.resolution, (f) => progress('shape', f), forgive);
   cut(grid, floor);
   const flat = upright && cameras.length;
   if (flat && options.flatBottom && floor === undefined) flatten(grid, cameras, false);

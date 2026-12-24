@@ -121,7 +121,7 @@ function reason({ spots, linked, placed }, total) {
 export function patterned(views) {
   const R = 3;
   const some = spread(views.filter((v) => v.rgba), 8);
-  const shares = some.map(({ width, height, rgba, clear }) => {
+  const shares = some.map(({ width, height, rgba, sdf, clear = sdf }) => {
     const grey = (i) => 0.3 * rgba[i * 4] + 0.55 * rgba[i * 4 + 1] + 0.15 * rgba[i * 4 + 2];
     const n = (2 * R + 1) ** 2;
     let [all, busy] = [0, 0];
@@ -167,9 +167,9 @@ async function build({ views, space, floor, body, cameras, upright, neighbours, 
   if (flat && (options.flatTop || options.hollow)) flatten(grid, cameras, true);
   const whole = upright && options.hollow ? { ...grid, field: Float32Array.from(grid.field) } : null;
   // Without any pattern photos cannot be compared; gloss would only tear holes.
-  if (options.deepen && !report.looks && patterned(views)) {
+  if (options.deepen && !report.looks) {
     progress('depth', 0);
-    await deepen(views, neighbours, grid, crew, (f) => progress('depth', f));
+    if (report.way !== 'free' || patterned(views)) await deepen(views, neighbours, grid, crew, (f) => progress('depth', f));
   }
   if (whole) {
     hollow(whole, options.hollow);

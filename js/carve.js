@@ -56,6 +56,33 @@ export function carve(views, { min, max }, resolution, progress, forgive = 0) {
   return { field, size, origin, step };
 }
 
+// Takes away crumbs that float beside the thing: parts much smaller than the largest one.
+export function sweep({ field, size: [nx, ny] }) {
+  const part = new Int32Array(field.length);
+  const sizes = [0];
+  const queue = new Int32Array(field.length);
+  const steps = [1, -1, nx, -nx, nx * ny, -nx * ny];
+  for (let start = 0; start < field.length; start++) {
+    if (field[start] <= 0.5 || part[start]) continue;
+    const mine = sizes.length;
+    let end = 0;
+    queue[end++] = start;
+    part[start] = mine;
+    for (let k = 0; k < end; k++) {
+      for (const by of steps) {
+        const i = queue[k] + by; // the outer layers are empty: never over the edge
+        if (field[i] > 0.5 && !part[i]) {
+          part[i] = mine;
+          queue[end++] = i;
+        }
+      }
+    }
+    sizes.push(end);
+  }
+  const least = 0.03 * sizes.reduce((a, b) => Math.max(a, b), 0);
+  for (let i = 0; i < field.length; i++) if (part[i] && sizes[part[i]] < least) field[i] = 0;
+}
+
 // Takes away whatever is below the table. floor: its height, or undefined.
 export function cut({ field, size: [nx, ny], origin, step }, floor) {
   if (floor === undefined) return;

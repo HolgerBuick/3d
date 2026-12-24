@@ -7,6 +7,7 @@ import { cross, dot, minus, unit } from './linear.js';
 
 const LOOKS = 14; // photos searched
 const LIMIT = 2; // pixels
+const TABLE = 0.15; // of what is certain in an outline; less is chance
 
 // Points around the object that stay where they are while the camera moves; views as
 // from locate() in arrange.js. Few or none if the object is turned in the hand.
@@ -160,16 +161,22 @@ export function offTable(views, { up, height }) {
     }
     return { label, w, h };
   });
-  let table = 0;
-  let known = 0;
-  found.forEach((f, i) => f?.label.forEach((l, p) => {
-    if (!l || !views[i].mask[((p / f.w) | 0) * S * views[i].width + (p % f.w) * S]) return;
-    known++;
-    if (l < 0) table++;
-  }));
-  if (table < 0.15 * known) return [];
+  // How much of each outline certainly is table. One wrong outline says nothing about the
+  // others; something plain is hard to tell from paper of the same colour.
+  const part = found.map((f, i) => {
+    if (!f) return 0;
+    let [table, known, all] = [0, 0, 0];
+    f.label.forEach((l, p) => {
+      if (!views[i].mask[((p / f.w) | 0) * S * views[i].width + (p % f.w) * S]) return;
+      all++;
+      if (l) known++;
+      if (l < 0) table++;
+    });
+    return table < TABLE * known || table < 0.06 * all ? 0 : table / known;
+  });
+  if (!part.some(Boolean)) return [];
   return found.flatMap((f, i) => {
-    if (!f) return [];
+    if (!part[i]) return [];
     const v = views[i];
     const side = spread(f, small[i].grey, v, S);
     const mask = v.mask.map((m, p) => (m && side[Math.min(f.h - 1, (p / v.width / S) | 0) * f.w + Math.min(f.w - 1, ((p % v.width) / S) | 0)] > 0 ? 1 : 0));

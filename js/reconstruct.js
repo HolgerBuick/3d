@@ -5,7 +5,7 @@
 // around, in any order. The turntable way needs no pattern on the object, but a
 // fixed phone and one full turn in order. What follows is the same for both.
 import { clearness, empty, handle, openness, rimmed, roomFor, shape as shapeRound } from './round.js';
-import { carve, closeBehind, cut, flatten, hollow } from './carve.js';
+import { carve, closeBehind, cut, flatten, hollow, sweep } from './carve.js';
 import { deepen, measure } from './depth.js';
 import { makeCrew } from './crew.js';
 import { FITS, arrange, findSpots } from './sfm/arrange.js';
@@ -116,6 +116,39 @@ function reason({ spots, linked, placed }, total) {
   return `Nur ${placed} von ${total} Fotos ließen sich zu einem Gegenstand zusammensetzen. Es hilft, ihn langsam und in einem Zug zu drehen, die Finger nur am Rand zu halten und mehr Fotos zu machen.`;
 }
 
+// Is there enough on the thing to compare photos by? Looks at small patches well inside
+// the outlines: what is left there once an even change of light is taken away?
+export function patterned(views) {
+  const R = 3;
+  const some = spread(views.filter((v) => v.rgba), 8);
+  const shares = some.map(({ width, height, rgba, clear }) => {
+    const grey = (i) => 0.3 * rgba[i * 4] + 0.55 * rgba[i * 4 + 1] + 0.15 * rgba[i * 4 + 2];
+    const n = (2 * R + 1) ** 2;
+    let [all, busy] = [0, 0];
+    for (let y = R; y < height - R; y += 4) {
+      for (let x = R; x < width - R; x += 4) {
+        if (clear[y * width + x] < 2 * R) continue;
+        let [sum, squares, across, down] = [0, 0, 0, 0];
+        for (let b = -R; b <= R; b++) {
+          for (let a = -R; a <= R; a++) {
+            const v = grey((y + b) * width + x + a);
+            sum += v;
+            squares += v * v;
+            across += v * a;
+            down += v * b;
+          }
+        }
+        all++;
+        if (squares / n - (sum / n) ** 2 - (across ** 2 + down ** 2) / (4 * n * n) > 16) busy++;
+      }
+    }
+    return all > 20 ? busy / all : 1;
+  });
+  return !shares.length || shares.sort((a, b) => a - b)[shares.length >> 1] > 0.35;
+}
+
+const spread = (list, most) => (list.length <= most ? list : Array.from({ length: most }, (_, k) => list[Math.floor(((k + 0.5) * list.length) / most)]));
+
 // scene: { views, space, cameras, upright, neighbours, report }
 //   views: as for carve(), plus eye, tex and `clear` (outline without hands);
 //   `carves: false` = only for the surface
@@ -123,8 +156,10 @@ function reason({ spots, linked, placed }, total) {
 async function build({ views, space, floor, body, cameras, upright, neighbours, report }, options, progress, crew) {
   if (body) return round({ views, space, body, neighbours, report }, options, progress, crew);
   const carving = views.filter((v) => v.carves !== false);
-  // Cameras found from outlines alone are never quite right.
-  const forgive = report.looks ? Math.round(carving.length * (report.fit > 0.95 ? 0 : 0.08)) : 0;
+  // Where the outlines contradict each other, a few of them are wrong and must not take
+  // away what all others show. Cameras found from outlines alone are never quite right.
+  const doubt = report.fit > 0.95 ? 0 : report.looks ? 0.08 : 0.06;
+  const forgive = report.way === 'free' && carving.length >= 16 ? Math.round(carving.length * doubt) : 0;
   const grid = carve(carving, space, options.resolution, (f) => progress('shape', f), forgive);
   cut(grid, floor);
   const flat = upright && cameras.length;
@@ -132,7 +167,7 @@ async function build({ views, space, floor, body, cameras, upright, neighbours, 
   if (flat && (options.flatTop || options.hollow)) flatten(grid, cameras, true);
   const whole = upright && options.hollow ? { ...grid, field: Float32Array.from(grid.field) } : null;
   // Without any pattern photos cannot be compared; gloss would only tear holes.
-  if (options.deepen && !report.looks) {
+  if (options.deepen && !report.looks && patterned(views)) {
     progress('depth', 0);
     await deepen(views, neighbours, grid, crew, (f) => progress('depth', f));
   }
@@ -140,6 +175,7 @@ async function build({ views, space, floor, body, cameras, upright, neighbours, 
     hollow(whole, options.hollow);
     whole.field.forEach((v, i) => (grid.field[i] = Math.min(grid.field[i], v)));
   }
+  sweep(grid);
   if (report.way === 'free') closeBehind(grid, views);
   progress('surface', 0);
   const shape = toMesh(grid);

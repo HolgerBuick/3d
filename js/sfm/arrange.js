@@ -324,6 +324,9 @@ export async function arrange(rounds, options, progress, crew) {
         const table = standing && ground(points, place.views, solidOf(vote(place.views.filter((v) => v.trusted), place.ball)), place.ball.max[0] / 1.6, [0, 1, 0]);
         const cleared = table ? offTable(place.views, table) : [];
         if (cleared.length) {
+          const agree = (views) => coverage(views, carve(views, place.ball, 64, () => {}));
+          const before = agree(place.views.filter((v) => v.trusted));
+          const old = new Map(useful.map((p) => [p, { mask: p.mask, clear: p.clear, sdf: p.sdf, box: p.box, maybe: p.maybe }]));
           for (const { number, mask } of cleared) {
             const p = useful.find((o) => o.number === number);
             const whole = largest(mask, p.width);
@@ -333,8 +336,12 @@ export async function arrange(rounds, options, progress, crew) {
           }
           const to = place;
           place = locate(useful, found) ?? place;
-          // The same table, seen from the new middle of the object.
-          if (place !== to) {
+          // What was cut away belonged to the object if the photos now contradict each other.
+          if (place !== to && agree(place.views.filter((v) => v.trusted)) < before - 0.08) {
+            for (const [p, o] of old) Object.assign(p, o);
+            place = turned(to, table);
+          } else if (place !== to) {
+            // The same table, seen from the new middle of the object.
             const again = ground(points.map(to.back).map(place.into), place.views, solidOf(vote(place.views.filter((v) => v.trusted), place.ball)), place.ball.max[0] / 1.6, [0, 1, 0]);
             if (again) place = turned(place, again);
           }

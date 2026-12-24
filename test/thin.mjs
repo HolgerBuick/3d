@@ -5,9 +5,9 @@
 import assert from 'node:assert/strict';
 import { Worker, isMainThread, parentPort } from 'node:worker_threads';
 import { signedDistance } from '../js/calibrate.js';
-import { carve } from '../js/carve.js';
+import { carve, sweep } from '../js/carve.js';
 import { makeCrew } from '../js/crew.js';
-import { work } from '../js/reconstruct.js';
+import { patterned, work } from '../js/reconstruct.js';
 import { boundingBox } from '../js/segment.js';
 import { product, rotation } from '../js/sfm/linear.js';
 import { byLooks } from '../js/sfm/looks.js';
@@ -142,11 +142,39 @@ function outvoted() {
   assert.ok(filled(1) > 100);
 }
 
+// A crumb floating beside a block is swept away, the block and a second large part stay.
+function swept() {
+  const size = [40, 40, 40];
+  const grid = { field: new Float32Array(40 ** 3), size };
+  const block = (from, to) => {
+    for (let z = from[2]; z < to[2]; z++) for (let y = from[1]; y < to[1]; y++) for (let x = from[0]; x < to[0]; x++) grid.field[x + 40 * (y + 40 * z)] = 1;
+  };
+  block([5, 5, 5], [15, 15, 15]);
+  block([20, 5, 5], [27, 12, 12]);
+  block([33, 33, 33], [35, 35, 35]);
+  sweep(grid);
+  assert.equal(grid.field.reduce((a, b) => a + b, 0), 1000 + 343);
+}
+
+// Something evenly white in uneven light has no pattern, print has.
+function patterns() {
+  const view = (print) => {
+    const mask = new Uint8Array(width * height).fill(1);
+    const rgba = new Uint8ClampedArray(width * height * 4);
+    for (let p = 0; p < mask.length; p++) rgba.fill(120 + (p % width) / 2 + (print && ((p % width) >> 2) % 2 ? 60 : 0), p * 4, p * 4 + 3);
+    return { width, height, rgba, clear: signedDistance(mask, width, height) };
+  };
+  assert.equal(patterned([view(false), view(false)]), false);
+  assert.equal(patterned([view(true), view(true)]), true);
+}
+
 if (!isMainThread) parentPort.on('message', answer);
 else {
   outlines();
   surroundings();
   outvoted();
+  swept();
+  patterns();
   await cameras();
   console.log('ok');
   process.exit(0);

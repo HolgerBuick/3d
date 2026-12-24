@@ -546,6 +546,7 @@ export function marry({ fog: shape, views, turns, far }) {
 const PATIENCE = 240; // seconds to look for more photos; a slow phone shall finish too
 const HOPELESS = 0.05; // not even photos in a row agree about a shape
 const WORST = 0.11; // share of what a photo shows; one that is further off does the shape more harm than good
+const CLEAR = 0.045; // the same share: nothing better is to be expected
 const UNDECIDED = 0.85; // turned the other way round explains them almost as well: nothing is known
 
 const middle = (list) => [...list].sort((p, q) => p - q)[list.length >> 1];
@@ -721,7 +722,15 @@ export async function byLooks(photos, crew, say = () => {}, log = () => {}) {
   }
   parts.sort((p, q) => size(q) - size(p));
   let [first] = parts;
-  first ??= await begin(rows, (f) => tell(0.2 * f));
+  // Tall things look distorted from above. Unless all is clear, the other beginning
+  // competes; it has fewer photos to explain and must be so much the better.
+  if (!first || first.good > CLEAR * shown) {
+    const other = await begin(rows, (f) => tell(0.2 * f));
+    if (!first || (other.doubt < UNDECIDED && other.good < 0.8 * first.good)) {
+      first = other;
+      parts.length = 0;
+    }
+  }
   if (first.good > HOPELESS || first.doubt > UNDECIDED) return null;
   for (const other of parts.slice(1)) await join(first, other, () => {});
   const model = await grow(first, everything, (f) => tell(0.2 + 0.35 * f));

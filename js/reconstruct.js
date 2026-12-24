@@ -92,7 +92,7 @@ async function findCameras(rounds, options, progress, crew) {
     throw Object.assign(problem, { clues });
   }
   if (free?.report.cut > 0.6) {
-    throw Object.assign(new Error('Auf den meisten Fotos ist der Gegenstand angeschnitten, oder die App hält seine Unterlage für einen Teil von ihm. Geh etwas weiter weg, sodass rundherum Platz bleibt, und stelle ihn auf eine glatte Fläche.'), { clues });
+    throw Object.assign(new Error('Auf den meisten Fotos ist der Gegenstand angeschnitten, oder die App hält seine Unterlage für einen Teil von ihm. Geh etwas weiter weg, sodass rundherum Platz bleibt. Zählt die Unterlage mit, hilft eine andere, zum Beispiel eine bunte Zeitung.'), { clues });
   }
   const share = free ? free.views.length / total : 0;
   if (share >= 0.8 && free.views.length >= 8 && free.fit > FITS) {

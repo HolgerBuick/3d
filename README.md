@@ -103,6 +103,7 @@ Plain JavaScript without a build step. Serve the folder with any web server, e.g
 | `js/viewer.js`, `js/glb.js`, `js/store.js` | 3D view, `.glb` export, saved models and work in progress |
 | `js/install.js`, `sw.js`, `manifest.webmanifest` | Installing, sharing, offline use |
 | `js/demo.js` | Draws the example photos |
+| `js/zip.js` | All photos in one file, to try out what went wrong |
 
 Besides the automatic tests, the app was tried on real phone videos with measured
 camera positions from Google's [Objectron](https://github.com/google-research-datasets/Objectron)

@@ -8,6 +8,7 @@ import { lookOf, toGlb, withLook } from './glb.js';
 import { abandon, atOnce, lookAgain, onLoading, oneByOne, recognise, warmUp, releaseRecogniser } from './recognise.js';
 import { watchForStillness, beep } from './capture.js';
 import * as making from './making.js';
+import { zip } from './zip.js';
 import { overview } from './report.js';
 import { watchLinks } from './live.js';
 import { waysFor } from './steps.js';
@@ -513,6 +514,11 @@ function hint(problem) {
       ? 'Handy anlehnen, Gegenstand in den Kreis stellen. Dann „Foto machen“.'
       : 'Handy höher stellen, sodass es schräg nach unten schaut. Gegenstand in den Kreis. Dann „Foto machen“.';
   } else text = `Gegenstand etwa ${Math.round(360 / wanted)}° weiterdrehen${auto ? ' und Hand wegnehmen.' : '.'} Handy nicht bewegen.`;
+  // Said for as long as it is so: after a long calculation it would be too late.
+  const seen = photos.filter((p) => p.cut !== undefined);
+  if (free && seen.length >= 5 && seen.filter((p) => p.cut).length > seen.length / 2) {
+    text = 'Achtung: Meist ist der Gegenstand angeschnitten, oder die Unterlage zählt mit. Geh etwas weiter weg.';
+  }
   $('hint').textContent = problem ?? text;
   $('ringText').textContent = `${taken}/${wanted}`;
   $('ring').style.setProperty('--part', Math.min(1, taken / wanted));
@@ -572,6 +578,8 @@ async function check(photo, r, automatic) {
   const m = mask(photo, r);
   const box = boundingBox(m, photo.width, photo.height);
   const missing = !box || box.area < photo.width * photo.height * 0.002;
+  // At two edges or more: cut off, or what it lies on was taken for a part of it.
+  photo.cut = !missing && [box.x0 < 2, box.y0 < 2, box.x1 > photo.width - 3, box.y1 > photo.height - 3].filter(Boolean).length > 1;
   const at = r.photos.indexOf(photo);
   // Once the object has been turned on, a gap would be worse than a poor photo.
   const latest = at === r.photos.length - 1 && !undeveloped && !watcher?.moving();
@@ -580,6 +588,7 @@ async function check(photo, r, automatic) {
     if (at >= 0 && missing) r.photos.splice(at, 1);
     if (missing && $('capture').open) hint('Der Gegenstand ist nicht zu sehen. Halte ihn in den Kreis.');
     if (!missing) links?.add({ width: photo.width, height: photo.height, mask: m, hand: photo.hand, rgba: photo.rgba, fov: Number($('zoom').value) });
+    if (!missing && $('capture').open) hint();
   } else if (at >= 0 && $('capture').open && (missing || (automatic && box.clipped && latest))) {
     r.photos.splice(at, 1);
     beep(300);
@@ -942,6 +951,11 @@ async function shareOverview(button) {
 }
 $('tellus').onclick = () => shareOverview($('tellus'));
 $('check').onclick = () => shareOverview($('check'));
+// The photos themselves, to try out what went wrong with exactly these.
+$('export').onclick = () => {
+  const photos = rounds.flatMap((r, k) => r.photos.map((p, i) => ({ name: `runde${k + 1}-foto${String(i + 1).padStart(2, '0')}.jpg`, blob: p.blob })));
+  zip(photos).then((file) => pass(new File([file], 'fotos.zip', { type: 'application/zip' }))).catch(fail);
+};
 
 // ---------- Models ----------
 
@@ -1026,6 +1040,8 @@ async function listAll() {
       remove.onclick = async () => {
         if (!confirm('Dieses Modell endgültig löschen?')) return;
         await deleteModel(entry.id).catch(fail);
+        // Or changing its look would store it again.
+        if (shown?.id === entry.id) shown = null;
         listAll();
       };
       item.append(show, remove);

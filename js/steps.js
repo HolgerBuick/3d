@@ -1,19 +1,19 @@
 // The steps on the way to a model, how far along they are and how long the rest will
 // take. No display here, see app.js.
 
-// seconds: [for each photo, in any case] on a fast computer; only the proportions
-// matter, how fast this phone is gets measured.
+// seconds: [for each photo, in any case]; only the proportions matter, they are those
+// of a real phone. How fast this one is gets measured.
 const STEPS = {
-  find: ['Gegenstand auf den Fotos suchen', 0.35, 1],
+  find: ['Gegenstand auf den Fotos suchen', 1.4, 1],
   spots: ['Markante Stellen suchen', 0.22, 0.5],
   compare: ['Fotos miteinander vergleichen', 0.12, 0],
   places: ['Blickwinkel jedes Fotos berechnen', 0.6, 3],
-  slanted: ['Übrige Fotos genauer untersuchen', 0.35, 1],
-  around: ['Zweiter Versuch mit der Umgebung', 0.8, 3],
-  looks: ['Form aus Umrissen und Farben ableiten', 1.6, 12],
+  slanted: ['Übrige Fotos genauer untersuchen', 0.8, 1],
+  around: ['Zweiter Versuch mit der Umgebung', 0.4, 1],
+  looks: ['Form aus Umrissen und Farben ableiten', 0.4, 4],
   outlines: ['Umrisse mit allen Fotos prüfen', 0.4, 0],
   table: ['Standfläche suchen', 0.1, 2],
-  plate: ['Drehung auf dem Teller berechnen', 0.5, 4],
+  plate: ['Drehung auf dem Teller berechnen', 0.15, 1],
   shape: ['Form berechnen', 0.03, 1.5],
   depth: ['Vertiefungen messen', 0.2, 0.5],
   surface: ['Fotos auf die Form auftragen', 0.05, 3],

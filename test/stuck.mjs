@@ -12,6 +12,8 @@ const failing = { contentType: 'text/javascript', body: 'self.onmessage = ({ dat
 async function start(routes) {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: 'block' });
   for (const [what, how] of routes) await context.route(what, how);
+  // Like a phone with enough cores for two photos at a time.
+  await context.addInitScript(() => Object.defineProperty(navigator, 'hardwareConcurrency', { value: 8 }));
   const page = await context.newPage();
   page.on('pageerror', (e) => assert.fail(e.message));
   page.on('dialog', (d) => d.accept());

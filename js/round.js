@@ -339,6 +339,33 @@ function distance({ axis, heights, radii }, X, Y, Z) {
   return { y, r, wall, inside: Math.min(side, (k + 0.5) * pace, (heights.length - 0.5 - k) * pace) };
 }
 
+// A handle that is known already: a ring through these points, so thick.
+export function ring({ axis, heights, radii }, points, thick) {
+  const fine = 48;
+  const pace = Math.max(...radii) / fine;
+  const low = heights[0];
+  const wide = Math.round(2.4 * fine);
+  const high = Math.ceil((heights.at(-1) - low) / pace);
+  // Where they are, as seen from the axis.
+  const from = points.map(([X, Y, Z]) => {
+    const y = Y + axis.a * X + axis.b * Z; // its height along a slightly slanted axis
+    return [X - axis.x - axis.a * y, y, Z - axis.z - axis.b * y];
+  });
+  const angle = Math.atan2(from.reduce((s, p) => s + p[2], 0), from.reduce((s, p) => s + p[0], 0));
+  const [c, s] = [Math.cos(angle), Math.sin(angle)];
+  const flat = from.map(([x, y, z]) => [(x * c + z * s) / pace, (y - low) / pace]);
+  const mask = new Uint8Array(wide * high);
+  for (let j = 0; j < high; j++) for (let i = 0; i < wide; i++) if (flat.some(([u, v], k) => {
+    // To the piece between this point and the next one.
+    const [U, V] = flat[(k + 1) % flat.length];
+    const along = Math.max(0, Math.min(1, ((i - u) * (U - u) + (j - v) * (V - v)) / Math.max(1e-9, (U - u) ** 2 + (V - v) ** 2)));
+    return Math.hypot(i - u - along * (U - u), j - v - along * (V - v)) * pace < thick;
+  })) mask[j * wide + i] = 1;
+  const cells = [];
+  mask.forEach((v, p) => v && cells.push(p));
+  return { angle, c, s, pace, fine, wide, high, cells, low, thick, value: cells.length, field: signedDistance(mask, wide, high) };
+}
+
 // A handle: a flat bow with a hole, square to the surface, joined to the body above and
 // below. Laid onto the plane it lies in, all photos agree about its colour, while behind
 // it and through its hole every photo shows something else. So it is found even where
@@ -346,6 +373,7 @@ function distance({ axis, heights, radii }, X, Y, Z) {
 // white on white) the outlines may. Returns { c, s, field, wide, high, low, pace,
 // thick } (field: distance to its edge in cells), or null.
 export function handle(body, views) {
+  if (body.ring) return ring(body, body.ring.points, body.ring.thick);
   const { axis, heights, radii, shadows } = body;
   const most = Math.max(...radii);
   const low = heights[0];
@@ -558,12 +586,18 @@ export function roomFor({ cells, wide, pace, thick, c, s, low, high }, { axis },
 // just outside, whatever stands behind. Returns how closely, -1 to 1.
 export function clearness({ axis, heights, radii }, views) {
   const q = [0, 0, 0];
+  // A brighter photo is brighter everywhere: that has nothing to do with looking through.
+  const light = new Map(views.map((v) => {
+    let sum = 0;
+    for (let i = 1; v.rgba && i < v.rgba.length; i += 64) sum += v.rgba[i];
+    return [v, v.rgba ? sum / (v.rgba.length / 64) / 100 + 0.05 : 1];
+  }));
   const pick = (v, X, Y, Z) => {
     apply(v.P, X, Y, Z, q);
     const [u, w] = [q[0] | 0, q[1] | 0];
     if (!(q[2] > 0 && u >= 3 && w >= 3 && u < v.width - 3 && w < v.height - 3)) return null;
     const c = [0, 0, 0];
-    for (let y = -2; y <= 2; y++) for (let x = -2; x <= 2; x++) for (let k = 0; k < 3; k++) c[k] += v.rgba[((w + y) * v.width + u + x) * 4 + k] / 25;
+    for (let y = -2; y <= 2; y++) for (let x = -2; x <= 2; x++) for (let k = 0; k < 3; k++) c[k] += v.rgba[((w + y) * v.width + u + x) * 4 + k] / 25 / light.get(v);
     return c;
   };
   let [ab, aa, bb] = [0, 0, 0];

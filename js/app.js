@@ -5,7 +5,7 @@ import { picturesOf, watchForPictures } from './frames.js';
 import { createViewer } from './viewer.js';
 import { demoPhotos } from './demo.js';
 import { lookOf, toGlb, withLook } from './glb.js';
-import { abandon, lookAgain, onLoading, recognise, warmUp, releaseRecogniser } from './recognise.js';
+import { abandon, atOnce, lookAgain, onLoading, oneByOne, recognise, warmUp, releaseRecogniser } from './recognise.js';
 import { watchForStillness, beep } from './capture.js';
 import * as making from './making.js';
 import { overview } from './report.js';
@@ -189,8 +189,10 @@ async function prepare() {
     for (;;) {
       const r = rounds.find((q) => smart(q) && q.photos.some((p) => !p.sure));
       if (!r || attempt) break;
-      const photo = r.photos.find((p) => !p.sure);
-      await study(photo, r);
+      const [photo, next] = r.photos.filter((p) => !p.sure);
+      const own = study(photo, r);
+      if (next && atOnce() > 1) study(next, r);
+      await own;
       if (!photo.sure && !photo.study) break; // did not work
       save();
     }
@@ -254,7 +256,10 @@ async function outlines(r, tell) {
     tell(i);
     await new Promise((resume) => setTimeout(resume));
     if (smart(r) && !photo.sure && !blind) {
-      await study(photo, r);
+      const next = atOnce() > 1 && r.photos.slice(i + 1).find((p) => !p.sure);
+      const own = study(photo, r);
+      if (next) study(next, r); // already on its way when it is its turn
+      await own;
       save();
       blind = !photo.sure; // no use in waiting for that again with every photo
       // Guessing the outlines from the background works on a plate, but hardly elsewhere:
@@ -747,14 +752,17 @@ function describe(report, clipped) {
 // How well form and outlines must agree. Where the form was found from outlines and
 // colours alone, photos placed wrongly can support each other: more is asked for there.
 const enough = ({ looks }) => (looks ? 0.92 : 0.85);
-const convincing = (report) => (report.way === 'free' ? report.placed >= report.total * 0.8 && report.fit > enough(report) && report.unseen < 0.5 : report.error < 2.2);
+// Every photo of a cup that shows the handle stands for itself; a dozen will do.
+const sufficient = ({ placed, total, cup }) => placed >= (cup ? Math.min(12, total * 0.8) : total * 0.8);
+const convincing = (report) => (report.way === 'free' ? sufficient(report) && report.fit > enough(report) && report.unseen < 0.5 : report.error < 2.2);
 
 function describeFree(report) {
-  const { fit, placed, total, dropped, outlines: poor, unseen, round, glass } = report;
+  const { fit, placed, total, dropped, outlines: poor, unseen, round, glass, cup } = report;
   const notes = [convincing(report) ? `✓ ${placed} von ${total} Fotos passen zusammen.` : `${placed} von ${total} Fotos ließen sich zuordnen. ${report.looks ? 'Einfarbige Dinge ohne Muster sind schwer: Lege eine bunte Zeitung darunter, lass alles liegen und gehe mit dem Handy langsam darum herum.' : 'Mehr Fotos in kleineren Schritten helfen.'}`];
   if (round) notes.push(glass ? 'Durchsichtiges Glas erkannt. Unten kannst du die Oberfläche ändern.' : 'Runde Form erkannt. Glänzt es oder ist es aus Glas? Dann stelle das unten ein.');
   if (fit <= enough(report)) notes.push('Form und Fotos passen nur ungefähr zusammen.');
-  if (dropped.length) notes.push(`Nicht benutzt: Foto ${dropped.join(', ')}.`);
+  if (cup) notes.push('Tasse mit Henkel erkannt.');
+  if (dropped.length) notes.push(`Nicht benutzt: Foto ${dropped.join(', ')}.${cup ? ' Dort ist der Henkel verdeckt oder der Umriss ungenau.' : ''}`);
   if (poor.length) notes.push(`Umriss nicht benutzt, weil unpassend: Foto ${poor.join(', ')}.`);
   if (unseen > 0.3) notes.push('Von manchen Seiten gibt es keine Fotos, dort ist die Form geraten. Du kannst unten weitere Fotos aufnehmen.');
   return notes.join(' ');
@@ -777,6 +785,7 @@ $('build').onclick = () => build(1);
 async function build(count) {
   if (attempt) return;
   attempt = count;
+  if (count > 1) oneByOne();
   const locked = ['build', 'clear', 'cameraFree', 'camera', 'files', 'second2', 'files2', 'resume2', 'demo'];
   for (const id of locked) $(id).disabled = true;
   const chosen = rounds.filter(usable);

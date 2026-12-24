@@ -185,12 +185,10 @@ export async function arrange(rounds, options, progress, crew) {
   const worth = (result) => (result ? result.views.length * result.fit ** 2 * Math.min(1, (result.report.spread ?? 0) / 90) : 0);
   // Without any pattern: from outlines and colours alone.
   let tried = false;
-  const imagined = async () => {
-    if (tried || !useful.every((p) => p.rgba)) return;
-    tried = true;
-    progress('looks', 0);
-    // The main camera of phones sees some 65 degrees.
-    // Here the outlines are nearly all there is to go by: clean them first.
+  let clean = null;
+  // The outlines are nearly all there is to go by then: clean them first.
+  const cleaned = () => {
+    if (clean) return clean;
     const list = useful.map((p) => ({ ...p }));
     for (let k = 0; k < 2; k++) {
       trimmed(list).forEach((mask, i) => {
@@ -201,14 +199,37 @@ export async function arrange(rounds, options, progress, crew) {
         Object.assign(list[i], { mask: whole, clear, sdf: hand ? signedDistance(whole.map((m, j) => m | hand[j]), width, height) : clear, box: boundingBox(whole, width, height), maybe: null });
       });
     }
-    const usual = list.map((p) => ({ ...p, focal: p.known ? p.focal : Math.max(p.width, p.height) / 2 / Math.tan(32.5 * RAD) }));
-    const found = await byLooks(usual, crew, (f) => progress('looks', f));
-    if (!found) return;
-    const build = (poses) => {
-      const place = locate(list, { poses, error: 1.5, standing: [0, 1, 0] });
-      return place && scene(list, photos.length, { points: [], error: 1.5, whole: false, standing: false }, place);
+    // The main camera of phones sees some 65 degrees.
+    clean = { list, usual: list.map((p) => ({ ...p, focal: p.known ? p.focal : Math.max(p.width, p.height) / 2 / Math.tan(32.5 * RAD) })) };
+    return clean;
+  };
+  // Is it a cup? Then every single outline tells from where it was seen.
+  let asked = false;
+  const cup = async () => {
+    if (asked || !useful.every((p) => p.rgba)) return;
+    asked = true;
+    progress('looks', 0);
+    const { usual } = cleaned();
+    const slim = usual.map(({ mask, hand, width, height, focal, box }) => ({ mask, hand, width, height, focal, box }));
+    const [found] = await crew.run('handle', [{ photos: slim }], (f) => progress('looks', 0.3 * f));
+    if (found) settled(found.poses, found.ring);
+  };
+  const imagined = async () => {
+    if (tried || !useful.every((p) => p.rgba)) return;
+    tried = true;
+    await cup();
+    if (best?.report.looks && best.fit > CONVINCING) return;
+    progress('looks', 0.3);
+    const found = await byLooks(cleaned().usual, crew, (f) => progress('looks', 0.3 + 0.7 * f));
+    if (found) settled(found.poses);
+  };
+  // Makes a scene of cameras found from outlines.
+  const settled = (poses, handled = null) => {
+    const { list } = cleaned();
+    const build = (some) => {
+      const place = locate(list, { poses: some, error: 1.5, standing: [0, 1, 0] });
+      return place && scene(list, photos.length, { points: [], error: 1.5, whole: false, standing: false, handled }, place);
     };
-    let { poses } = found;
     let result = build(poses);
     // Wrong outlines cut away what others show. Leave out those that fit worst as long
     // as the rest agrees better for it.
@@ -223,6 +244,7 @@ export async function arrange(rounds, options, progress, crew) {
     }
     if (!result) return;
     result.report.looks = true;
+    result.report.cup = !!handled;
     clues.placed = Math.max(clues.placed, result.views.length);
     if (worth(result) > most) [best, most] = [result, worth(result)];
   };
@@ -253,6 +275,8 @@ export async function arrange(rounds, options, progress, crew) {
     // long search for spots would be in vain.
     const sharing = new Set(matches.map((m) => m.a * useful.length + m.b)).size;
     if (!whole && around && useful.length >= 12 && sharing < 2.5 * useful.length) {
+      await cup();
+      if (best?.report.looks && best.fit > CONVINCING) return { scene: best, clues };
       still = resting(useful);
     }
     if (still) {
@@ -443,10 +467,10 @@ function turned({ views, into, ...rest }, { up, height }) {
 }
 
 // Checks the outlines against each other and finds the space the object takes up.
-function scene(photos, total, { points, error, whole, standing: still }, { views, ball, upright, into, floor }) {
+function scene(photos, total, { points, error, whole, standing: still, handled }, { views, ball, upright, into, floor }) {
   // Not if the surroundings stay with the object, like a cloth it stands on: they
   // look alike from all sides too, and colour alone cannot tell them apart.
-  const repaired = whole || still ? 0 : repair(views, ball) + repair(views, ball); // the second time with better neighbours
+  const repaired = whole || still || handled ? 0 : repair(views, ball) + repair(views, ball); // the second time with better neighbours
   if (repaired) {
     for (const v of views) {
       v.clear = signedDistance(v.mask, v.width, v.height);
@@ -487,8 +511,13 @@ function scene(photos, total, { points, error, whole, standing: still }, { views
   if (!space) return null;
   // Outlines that had to be left out for not fitting count against it as well; a few
   // are normal, recognition is not always right.
+  if (body && handled) {
+    const [a, b] = [into([0, 0, 0]), into([0, 1, 0])];
+    body.ring = { points: handled.points.map(into), thick: handled.thick * Math.hypot(...minus(a, b)) };
+  }
   const strange = views.filter((v) => !v.carves).length / views.length;
-  const fit = body ? median(body.shadows.map((s) => s.share)) : coverage(views.filter((v) => v.carves), rough) * (1 - Math.max(0, strange - (still ? 0.4 : 0.15)));
+  // A turned body lacks its handle: not to be held against a cup.
+  const fit = body && !handled ? median(body.shadows.map((s) => s.share)) : coverage(views.filter((v) => v.carves), rough) * (1 - Math.max(0, strange - (still ? 0.4 : 0.15)));
 
   const placed = new Set(views.map((v) => v.number));
   const eyes = views.map((v) => v.eye);

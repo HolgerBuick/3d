@@ -4,6 +4,7 @@
 // the object again in other photos; the object may be turned in the hand or walked
 // around, in any order. The turntable way needs no pattern on the object, but a
 // fixed phone and one full turn in order. What follows is the same for both.
+import { byHandle } from './sfm/handled.js';
 import { clearness, empty, handle, openness, rimmed, roomFor, shape as shapeRound } from './round.js';
 import { carve, closeBehind, cut, flatten, hollow, sweep } from './carve.js';
 import { deepen, measure } from './depth.js';
@@ -27,6 +28,7 @@ export const work = {
   map,
   spots: findSpots,
   settle,
+  handle: ({ photos }, tell) => byHandle(photos, tell),
   search,
   marry,
   follow,

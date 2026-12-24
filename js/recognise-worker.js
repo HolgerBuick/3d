@@ -2,7 +2,8 @@
 // the library needs importScripts, which module workers do not have.
 self.onmessage = async ({ data: { id, photo, point, points, hands } }) => {
   try {
-    const { glances, loadRecogniser, look } = await import('./look.js');
+    const { glances, loadRecogniser, look, onSign } = await import('./look.js');
+    onSign((loaded) => self.postMessage({ alive: true, loaded }));
     if (!photo) {
       await loadRecogniser();
       self.postMessage({ id });

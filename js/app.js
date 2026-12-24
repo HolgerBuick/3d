@@ -5,7 +5,7 @@ import { picturesOf, watchForPictures } from './frames.js';
 import { createViewer } from './viewer.js';
 import { demoPhotos } from './demo.js';
 import { lookOf, toGlb, withLook } from './glb.js';
-import { lookAgain, recognise, warmUp, releaseRecogniser } from './recognise.js';
+import { abandon, lookAgain, onLoading, recognise, warmUp, releaseRecogniser } from './recognise.js';
 import { watchForStillness, beep } from './capture.js';
 import * as making from './making.js';
 import { overview } from './report.js';
@@ -154,6 +154,10 @@ function study(photo, r) {
   return photo.study.done;
 }
 
+onLoading((now, all) => {
+  if (attempt) making.hint(all ? `Erkennung wird geladen, ${now.toFixed(0)} von ${all.toFixed(0)} MB` : '');
+});
+
 let failures = 0; // in a row; most often memory was short for a moment, or the connection
 async function find(photo, point, hands) {
   try {
@@ -161,6 +165,10 @@ async function find(photo, point, hands) {
     if (photo.study.point === point) Object.assign(photo, { sure, hand }); // else asked again meanwhile
     failures = 0;
   } catch (error) {
+    if (error.abandoned) {
+      if (photo.study?.point === point) photo.study = null;
+      return;
+    }
     console.warn(error);
     if (++failures < 3) {
       await releaseRecogniser();
@@ -241,12 +249,17 @@ $('preview').onclick = (event) => {
 async function outlines(r, tell) {
   const n = r.photos.length;
   const masks = [];
+  let blind = false;
   for (const [i, photo] of r.photos.entries()) {
     tell(i);
     await new Promise((resume) => setTimeout(resume));
-    if (smart(r) && !photo.sure) {
+    if (smart(r) && !photo.sure && !blind) {
       await study(photo, r);
       save();
+      blind = !photo.sure; // no use in waiting for that again with every photo
+      // Guessing the outlines from the background works on a plate, but hardly elsewhere:
+      // that would only end in a useless model after a long wait.
+      if (blind && r.kind !== 'plate' && !r.background) throw new Error('Die Objekterkennung ließ sich nicht laden oder ist stecken geblieben. Deine Fotos sind noch da. Prüfe die Internetverbindung, schließe andere Apps und tippe dann noch einmal auf „3D-Modell erstellen“.');
     }
     masks.push(mask(photo, r));
   }
@@ -264,6 +277,7 @@ async function outlines(r, tell) {
       middle(near.map((k) => (boxes[k].x0 + boxes[k].x1) / 2)) / photo.width,
       middle(near.map((k) => boxes[k].y0 * 0.4 + boxes[k].y1 * 0.6)) / photo.height,
     ];
+    tell(n - 1); // or it was stopped
     const before = photo.sure;
     photo.sure = photo.study = null;
     await study(photo, { ...r, point });
@@ -770,6 +784,11 @@ async function build(count) {
   const before = count > 1 && making.interrupted();
   let stopped = false;
   halt = null;
+  // Whatever is being waited for: giving up counts at once.
+  let giveUp;
+  const given = new Promise((_, reject) => (giveUp = reject));
+  given.catch(() => {});
+  const unless = (work) => Promise.race([work, given]);
   making.begin(
     ['find', ...waysFor(chosen.map((r) => ({ photos: r.photos, free: r.kind === 'free' }))), ...ending],
     chosen.reduce((sum, r) => sum + r.photos.length, 0),
@@ -778,12 +797,14 @@ async function build(count) {
       : 'Bitte lass die App offen, sonst rechnet das Handy nicht weiter. Deine Fotos sind gespeichert.',
     () => {
       stopped = true;
+      giveUp(new Stopped());
       halt?.();
+      abandon();
     },
   );
   stayAwake();
   try {
-    await save();
+    await unless(save());
     failures = 0;
     const input = [];
     let clipped = 0;
@@ -795,13 +816,10 @@ async function build(count) {
     for (const r of chosen) {
       const views = [];
       const first = number + 1;
-      const masks = await outlines(r, (i) => {
+      const masks = await unless(outlines(r, (i) => {
         if (stopped) throw new Stopped();
         making.tell('find', (0.9 * (first + i - 1)) / total, `Foto ${first + i} von ${total}`);
-      });
-      // Guessing the outlines from the background works on a plate, but hardly elsewhere:
-      // that would only end in a useless model after a long wait.
-      if (smart(r) && r.kind !== 'plate' && !r.background && r.photos.some((p) => !p.sure)) throw new Error('Die Objekterkennung ließ sich nicht laden. Deine Fotos sind noch da. Prüfe die Internetverbindung, schließe andere Apps und tippe dann noch einmal auf „3D-Modell erstellen“.');
+      }));
       for (const [i, photo] of r.photos.entries()) {
         number++;
         photoOf.set(number, photo);
@@ -816,7 +834,7 @@ async function build(count) {
         // Leave room for parts that turn out later to belong to the object.
         const margin = plain ? 4 : Math.round(0.25 * Math.max(box.x1 - box.x0, box.y1 - box.y0));
         const most = plain && count === 1 ? Infinity : sharpness * Math.min(1.6e6, 5e7 / r.photos.length);
-        views.push({ number, width, height, mask: m, hand, maybe, focal, rgba: photo.rgba.slice(), tex: await cutOut(photo, box, margin, most) });
+        views.push({ number, width, height, mask: m, hand, maybe, focal, rgba: photo.rgba.slice(), tex: await unless(cutOut(photo, box, margin, most)) });
       }
       input.push({
         photos: views,
@@ -828,8 +846,8 @@ async function build(count) {
         fovLong: Number($('zoom').value),
       });
     }
-    await saving;
-    await releaseRecogniser();
+    await unless(saving);
+    await unless(releaseRecogniser());
     if (stopped) throw new Stopped();
     making.expect([...waysFor(input), ...ending]);
     const model = await compute(input, {

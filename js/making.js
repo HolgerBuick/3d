@@ -8,6 +8,7 @@ const STEP = 'step'; // what was going on, in case the phone closes the app
 let steps = null;
 let timer = 0;
 let stop = null;
+let usual = '';
 
 // names, photos: see plan(); note: something to know in advance; stopped: called
 // when the user gives up.
@@ -32,7 +33,13 @@ export function tell(name, part, detail = '') {
   const before = steps.current?.name;
   steps.tell(name, part);
   if (steps.current?.name !== before) localStorage.setItem(STEP, steps.title(steps.current));
-  $('making').dataset.detail = detail;
+  $('making').dataset.detail = usual = detail;
+  show();
+}
+
+// Shown instead of the detail for a while; '' brings that back.
+export function hint(text) {
+  $('making').dataset.detail = text || usual;
   show();
 }
 

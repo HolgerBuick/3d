@@ -7,15 +7,64 @@ let engine = null;
 let handEngine = null;
 
 const at = (file) => new URL(`../vendor/vision/${file}`, import.meta.url).href;
-const code = () => ({ wasmLoaderPath: at('vision_wasm_internal.js'), wasmBinaryPath: at('vision_wasm_internal.wasm') });
+
+// Called whenever something has got on: after every look, and while files are loaded,
+// then with [megabytes so far, of all].
+let sign = () => {};
+export const onSign = (tell) => (sign = tell);
+
+const STALLED = 20000; // ms without a single byte
+
+// Fetches a file. A connection that has died must not keep everybody waiting.
+async function bring(file) {
+  const control = new AbortController();
+  let timer = setTimeout(() => control.abort(), STALLED);
+  try {
+    const response = await fetch(at(file), { signal: control.signal });
+    if (!response.ok) throw new Error(`${file}: ${response.status}`);
+    const all = Number(response.headers.get('content-length')) || 0;
+    const parts = [];
+    let size = 0;
+    let told = 0;
+    for (const reader = response.body.getReader(); ;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      clearTimeout(timer);
+      timer = setTimeout(() => control.abort(), STALLED);
+      parts.push(value);
+      size += value.length;
+      if (size - told < 3e5) continue;
+      told = size;
+      // Packed files are larger than announced.
+      await sign([size / 1e6, Math.max(all, size) / 1e6]);
+    }
+    return new Blob(parts, { type: file.endsWith('.wasm') ? 'application/wasm' : '' });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const bytes = async (file) => new Uint8Array(await (await bring(file)).arrayBuffer());
+
+// Runs `make` with the program both networks need.
+async function withCode(make) {
+  const url = URL.createObjectURL(await bring('vision_wasm_internal.wasm'));
+  try {
+    return await make({ wasmLoaderPath: at('vision_wasm_internal.js'), wasmBinaryPath: url });
+  } finally {
+    URL.revokeObjectURL(url);
+    await sign([0, 0]); // nothing left to load
+  }
+}
 
 export function loadRecogniser() {
   engine ??= (async () => {
     const { InteractiveSegmenter } = await import('../vendor/vision/vision_bundle.js');
-    return InteractiveSegmenter.createFromOptions(
-      code(),
-      { baseOptions: { modelAssetPath: at('magic_touch.tflite'), delegate: 'CPU' }, outputConfidenceMasks: true, outputCategoryMask: false },
-    );
+    const modelAssetBuffer = await bytes('magic_touch.tflite');
+    return withCode((code) => InteractiveSegmenter.createFromOptions(
+      code,
+      { baseOptions: { modelAssetBuffer, delegate: 'CPU' }, outputConfidenceMasks: true, outputCategoryMask: false },
+    ));
   })();
   engine.catch(() => (engine = null)); // try again next time, e.g. once online
   return engine;
@@ -24,10 +73,11 @@ export function loadRecogniser() {
 function loadHands() {
   handEngine ??= (async () => {
     const { HandLandmarker } = await import('../vendor/vision/vision_bundle.js');
-    return HandLandmarker.createFromOptions(code(), {
-      baseOptions: { modelAssetPath: at('hand_landmarker.task'), delegate: 'CPU' },
+    const modelAssetBuffer = await bytes('hand_landmarker.task');
+    return withCode((code) => HandLandmarker.createFromOptions(code, {
+      baseOptions: { modelAssetBuffer, delegate: 'CPU' },
       numHands: 2, minHandDetectionConfidence: 0.3, minHandPresenceConfidence: 0.3,
-    });
+    }));
   })();
   handEngine.catch(() => (handEngine = null));
   return handEngine;
@@ -47,7 +97,8 @@ export async function releaseRecogniser() {
   for (const e of old) await e?.then((it) => it.close()).catch(() => {});
 }
 
-function once(segmenter, image, [x, y]) {
+async function once(segmenter, image, [x, y]) {
+  await sign();
   const result = segmenter.segment(image, { keypoint: { x, y } });
   try {
     return Uint8Array.from(result.confidenceMasks[0].getAsFloat32Array(), (v) => Math.max(0, Math.min(255, Math.round(v * 255))));
@@ -60,19 +111,22 @@ function once(segmenter, image, [x, y]) {
 export async function glances({ rgba, width, height }, points) {
   const segmenter = await loadRecogniser();
   const image = new ImageData(new Uint8ClampedArray(rgba), width, height);
-  return points.map((at) => once(segmenter, image, at));
+  const found = [];
+  for (const at of points) found.push(await once(segmenter, image, at));
+  return found;
 }
 
+const PATIENCE = 12000; // ms for one photo on slow phones
 const UNSURE = 0.65; // share of clear pixels; well recognised things have 0.8 and more
 
 // The same look at a part of the photo only: small things are seen far better enlarged.
 // centre, at: 0..1 of the photo, size: of its shorter side. Nothing is found outside.
-function closer(segmenter, { rgba, width, height }, centre, size, at) {
+async function closer(segmenter, { rgba, width, height }, centre, size, at) {
   const side = Math.round(Math.min(width, height) * Math.min(1, size));
   const [x0, y0] = [[centre[0], width], [centre[1], height]].map(([c, all]) => Math.max(0, Math.min(all - side, Math.round(c * all - side / 2))));
   const part = new Uint8ClampedArray(side * side * 4);
   for (let y = 0; y < side; y++) part.set(rgba.subarray(((y0 + y) * width + x0) * 4, ((y0 + y) * width + x0 + side) * 4), y * side * 4);
-  const found = once(segmenter, new ImageData(part, side, side), [(at[0] * width - x0) / side, (at[1] * height - y0) / side]);
+  const found = await once(segmenter, new ImageData(part, side, side), [(at[0] * width - x0) / side, (at[1] * height - y0) / side]);
   const sure = new Uint8Array(width * height);
   for (let y = 0; y < side; y++) sure.set(found.subarray(y * side, (y + 1) * side), (y0 + y) * width + x0);
   return { sure, ...extent(found, side, side), share: extent(sure, width, height).share };
@@ -83,7 +137,8 @@ function closer(segmenter, { rgba, width, height }, centre, size, at) {
 export async function recognise(photo, point) {
   const { rgba, width, height } = photo;
   const segmenter = await loadRecogniser();
-  const found = several(segmenter, photo, point);
+  const started = performance.now();
+  const found = await several(segmenter, photo, point);
   // The table instead of the thing on it: it lies elsewhere, or is too small to be seen
   // from afar. Look closely at whatever stands out and take what is a thing of its own.
   // The same if it is far from sure, as with a patch of light beside the thing.
@@ -93,12 +148,12 @@ export async function recognise(photo, point) {
     let best = null;
     for (const at of standouts(rgba, width, height).slice(0, 5)) {
       for (const size of [0.7, 0.5]) {
-        const one = closer(segmenter, photo, at, size, at);
+        const one = await closer(segmenter, photo, at, size, at);
         if (one.share < 0.002 || one.edge > 0.03) continue;
         one.value = one.crisp * Math.min(1, one.share / 0.01) * Math.exp(-Math.hypot(at[0] - point[0], at[1] - point[1]));
         if (!best || one.value > best.value) best = one;
       }
-      if (best?.value > 0.88) break;
+      if (best && (best.value > 0.88 || performance.now() - started > PATIENCE)) break;
     }
     if (best && (lost || best.value > crisp + 0.15)) return best.sure;
     if (lost) return found;
@@ -108,7 +163,7 @@ export async function recognise(photo, point) {
 
 // Looks at a small thing once more, enlarged. That counts if it is the same thing with a
 // clearer outline.
-function nearer(segmenter, photo, found) {
+async function nearer(segmenter, photo, found) {
   const { width, height } = photo;
   let [x0, y0, x1, y1] = [width, height, 0, 0];
   let inside = 0;
@@ -131,7 +186,7 @@ function nearer(segmenter, photo, found) {
     }
   }
   if (!at) return found;
-  const near = closer(segmenter, photo, [(x0 + x1) / 2 / width, (y0 + y1) / 2 / height], Math.max(0.3, size), at);
+  const near = await closer(segmenter, photo, [(x0 + x1) / 2 / width, (y0 + y1) / 2 / height], Math.max(0.3, size), at);
   let both = 0;
   let either = 0;
   for (let p = 0; p < found.length; p++) {
@@ -143,10 +198,10 @@ function nearer(segmenter, photo, found) {
 }
 
 // One look, and more of them where that leaves doubts.
-function several(segmenter, { rgba, width, height }, point) {
+async function several(segmenter, { rgba, width, height }, point) {
   const image = new ImageData(new Uint8ClampedArray(rgba), width, height);
   const glance = (at) => once(segmenter, image, at);
-  const first = glance(point);
+  const first = await glance(point);
   // Large areas of doubt: look again from other places, one of them in the
   // doubtful area itself. What two looks agree on counts.
   let certain = 0;
@@ -156,7 +211,8 @@ function several(segmenter, { rgba, width, height }, point) {
     else if (v > 25) doubtful++;
   }
   if (!certain || doubtful < 12 * Math.sqrt(certain) * 0.6) return first;
-  const looks = [first, ...places(first, width, height).map(glance)];
+  const looks = [first];
+  for (const at of places(first, width, height)) looks.push(await glance(at));
   if (looks.length < 3) return first;
   return first.map((_, i) => {
     let best = 0;
@@ -258,14 +314,18 @@ function places(sure, width, height) {
   return doubt ? [doubt, ...inside] : inside;
 }
 
+let handsAgain = 0;
+
 // Object and, if wanted, the hand holding it.
 export async function look(photo, point, hands) {
   const sure = await recognise(photo, point);
   let hand = null;
-  if (hands) {
+  if (hands && performance.now() > handsAgain) {
+    await sign();
     try {
       hand = await findHands(photo);
     } catch (error) {
+      handsAgain = performance.now() + 120000; // not the same wait with every photo
       console.warn(error); // offline before the hand network was ever loaded, say
     }
   }

@@ -1,7 +1,7 @@
 // Lets the installed app start without internet. Online, the newest version is
 // always used; the stored copy is only the fallback.
 const PREFIX = 'photo-to-3d-';
-const CACHE = `${PREFIX}18`;
+const CACHE = `${PREFIX}19`;
 // The object recognition is large and never changes: fetched once, kept for good.
 const VISION = `${PREFIX}vision-1`;
 const FILES = [
@@ -27,13 +27,14 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-async function answer(request) {
+async function answer(request, later) {
   if (request.url.includes('/vendor/vision/')) {
     const store = await caches.open(VISION);
     const kept = await store.match(request);
     if (kept) return kept;
     const response = await fetch(request);
-    if (response.ok) await store.put(request, response.clone());
+    // Passed on while it arrives, so that the app sees it getting on.
+    if (response.ok) later(store.put(request, response.clone()).catch(() => {}));
     return response;
   }
   const cache = await caches.open(CACHE);
@@ -50,5 +51,5 @@ async function answer(request) {
 
 self.addEventListener('fetch', (event) => {
   const { request } = event;
-  if (request.method === 'GET' && request.url.startsWith(self.registration.scope)) event.respondWith(answer(request));
+  if (request.method === 'GET' && request.url.startsWith(self.registration.scope)) event.respondWith(answer(request, (work) => event.waitUntil(work)));
 });

@@ -242,7 +242,8 @@ export async function arrange(rounds, options, progress, crew) {
       if (!next || next.fit < result.fit + 0.01) break;
       [poses, result] = [fewer, next];
     }
-    if (!result) return;
+    // A cup has to be round, or it is something else.
+    if (!result || (handled && !result.body)) return;
     result.report.looks = true;
     result.report.cup = !!handled;
     clues.placed = Math.max(clues.placed, result.views.length);

@@ -198,7 +198,7 @@ export async function round({ views, space, body, neighbours, report }, options,
   const size = [0, 1, 2].map((k) => Math.ceil((max[k] - min[k]) / step) + 5);
   const grid = { field: new Float32Array(size[0] * size[1] * size[2]), size, origin: min.map((m) => m - 2 * step), step };
   report.handle = shapeRound(body, grid, views, grip).handle;
-  report.clear = clearness(body, views);
+  report.clear = clearness(body, views, report.cup);
   progress('shape', 1);
   let open = 0;
   if (options.deepen) {

@@ -584,10 +584,12 @@ export function roomFor({ cells, wide, pace, thick, c, s, low, high }, { axis },
 
 // Does light pass through it? Then the colour just inside its edge follows the colour
 // just outside, whatever stands behind. Returns how closely, -1 to 1.
-export function clearness({ axis, heights, radii }, views) {
+export function clearness({ axis, heights, radii }, views, even = false) {
   const q = [0, 0, 0];
-  // A brighter photo is brighter everywhere: that has nothing to do with looking through.
+  // even: a brighter photo is brighter everywhere, which has nothing to do with looking
+  // through. That matters for plain things lit by the phone.
   const light = new Map(views.map((v) => {
+    if (!even) return [v, 1];
     let sum = 0;
     for (let i = 1; v.rgba && i < v.rgba.length; i += 64) sum += v.rgba[i];
     return [v, v.rgba ? sum / (v.rgba.length / 64) / 100 + 0.05 : 1];

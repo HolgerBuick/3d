@@ -337,7 +337,7 @@ export async function arrange(rounds, options, progress, crew) {
       // Hardly anything fits: whatever comes next will do better.
       if (place && options.again && (whole || found.placed > 0.5 * useful.length)) {
         // Now that it is known where the object is, wrong outlines show; and where to look.
-        const better = await refocus(place, options.again, (f) => progress('outlines', f));
+        const better = await refocus({ ...place, spots: objectPoints(found.points, useful, place.views, place.into) }, options.again, (f) => progress('outlines', f));
         for (const v of better) Object.assign(useful.find((p) => p.number === v.number), v);
         if (better.length) place = locate(useful, found);
       }
@@ -467,6 +467,22 @@ function turned({ views, into, ...rest }, { up, height }) {
   };
 }
 
+// Points on the object itself, as most photos that show them have it.
+function objectPoints(points, photos, views, into) {
+  const byNumber = new Map(views.map((v) => [v.number, v]));
+  const q = [0, 0, 0];
+  return points.flatMap(({ X, seen }) => {
+    if (seen.length < 3) return [];
+    const Y = into(X);
+    let yes = 0;
+    for (const i of seen) {
+      const v = byNumber.get(photos[i].number);
+      if (v && !v.astray) yes += sample(v.clear, v.width, v.height, ...apply(v.P, Y[0], Y[1], Y[2], q).slice(0, 2)) > 0 ? 1 : 0;
+    }
+    return yes > 0.6 * seen.length ? [Y] : [];
+  });
+}
+
 // Checks the outlines against each other and finds the space the object takes up.
 function scene(photos, total, { points, error, whole, standing: still, handled }, { views, ball, upright, into, floor }) {
   // Not if the surroundings stay with the object, like a cloth it stands on: they
@@ -481,19 +497,7 @@ function scene(photos, total, { points, error, whole, standing: still, handled }
     }
   }
 
-  // Points on the object itself, as most photos that show them have it.
-  const byNumber = new Map(views.map((v) => [v.number, v]));
-  const q = [0, 0, 0];
-  const onObject = points.flatMap(({ X, seen }) => {
-    if (seen.length < 3) return [];
-    const Y = into(X);
-    let yes = 0;
-    for (const i of seen) {
-      const v = byNumber.get(photos[i].number);
-      if (v && !v.astray) yes += sample(v.clear, v.width, v.height, ...apply(v.P, Y[0], Y[1], Y[2], q).slice(0, 2)) > 0 ? 1 : 0;
-    }
-    return yes > 0.6 * seen.length ? [Y] : [];
-  });
+  const onObject = objectPoints(points, photos, views, into);
   // Something round? Then its outlines alone tell all, even if many are wrong.
   let body = upright ? turnedBody(views, ball.max[0]) : null;
   if (body && !isRound(body, views.length, spreadOf(views.map((v) => v.eye)))) body = null;

@@ -8,8 +8,9 @@ import { between } from './pose.js';
 import { cross, dot, flip, invertSymmetric, minus, times, unit } from './linear.js';
 
 const GOOD = 0.85; // outlines that overlap that much with the others are fine
-const PATIENCE = 30000; // milliseconds for looking again
+const PATIENCE = 45000; // milliseconds for looking again
 const FAIR = 0.6; // and less than this are of no use
+const DOUBT = 0.2; // share of outlines that may be wrong, as a rule
 
 // The line through the middle of an outline.
 function rayOf({ R, t, box, focal, width, height, astray }) {
@@ -75,12 +76,13 @@ function crossing(rays) {
 }
 
 // The space that nearly all of these outlines agree on, as a grid like that of carve().
-export function vote(views, { min, max }) {
+// share: how many of them may contradict.
+export function vote(views, { min, max }, share = DOUBT) {
   const N = 60;
   const step = (max[0] - min[0]) / N;
   const field = new Float32Array(N ** 3);
   const q = [0, 0, 0];
-  const allowed = 0.2 * views.length;
+  const allowed = share * views.length;
   for (let i = 0; i < field.length; i++) {
     const X = [i % N, ((i / N) | 0) % N, (i / N / N) | 0].map((c, k) => min[k] + c * step);
     let no = 0;
@@ -137,19 +139,49 @@ export function coverage(views, grid) {
   return views.reduce((sum, v) => sum + overlap(v, solid, grid.step), 0) / Math.max(1, views.length);
 }
 
+// How many outlines have to be taken for wrong? If a third of them show only the picture
+// on a box, too little doubt leaves nothing but that picture, and the right outlines seem
+// to be the wrong ones. The best answer is the one that most outlines agree with.
+function doubtOf(views, trusted, ball) {
+  const agreeing = (doubt) => {
+    let some = trusted;
+    let good = 0;
+    for (let k = 0; k < 2; k++) {
+      const grid = vote(some, ball, doubt);
+      const solid = solidOf(grid);
+      if (solid.length < 30) return 0;
+      const fit = views.map((v) => overlap(v, solid, grid.step));
+      good = fit.filter((f) => f >= GOOD).length;
+      some = views.filter((_, i) => fit[i] > FAIR);
+      if (some.length < 3) return 0;
+    }
+    return good;
+  };
+  let best = DOUBT;
+  let most = agreeing(DOUBT);
+  if (most >= 0.6 * views.length) return best;
+  for (const doubt of [0.3, 0.4]) {
+    const good = agreeing(doubt);
+    if (good > most + 0.15 * views.length) [best, most] = [doubt, good];
+  }
+  return best;
+}
+
 // Has the photos whose outline does not fit the others looked at again, at the right
-// place this time. views, ball: from locate() in arrange.js. again: { look(number,
-// points) -> outlines, crop(number, box) -> sharp cut-out }. Returns what changed:
+// place this time. views, ball: from locate() in arrange.js; spots: known points on the
+// object. again: { look(number, points) -> outlines, crop(number, box) -> sharp cut-out }.
+// Returns what changed:
 // [{ number, mask, box, clear, sdf, tex, maybe, astray }].
-export async function refocus({ views, ball }, again, tell) {
+export async function refocus({ views, ball, spots = [] }, again, tell) {
   const changed = new Set();
   const asked = new Map(); // view: how many others were trusted when it was looked at
   let trusted = views.filter((v) => v.trusted);
   let grid = null;
   let solid = null;
   const fits = (v) => overlap(v, solid, grid.step);
+  const doubt = doubtOf(views, trusted, ball);
   const learn = () => {
-    grid = vote(trusted, ball);
+    grid = vote(trusted, ball, doubt);
     solid = solidOf(grid);
     if (solid.length < 30) return false;
     trusted = views.filter((v) => fits(v) > FAIR);
@@ -160,12 +192,12 @@ export async function refocus({ views, ball }, again, tell) {
   const most = 2 * views.length;
   const end = performance.now() + PATIENCE;
   for (let k = 0; k < most && performance.now() < end; k++) {
-    // From the photos that are certain to those next to them: the shape is only known
-    // well as seen from there.
+    // Those first that would be left out otherwise: time is short. From the photos that
+    // are certain to those next to them: the shape is only known well as seen from there.
     const away = (v) => Math.min(...trusted.map((o) => (o === v ? Infinity : between(o.eye, v.eye))));
     const next = views
       .filter((v) => fits(v) < GOOD && (!asked.has(v) || (asked.get(v) < trusted.length - 2 && !trusted.includes(v))))
-      .sort((a, b) => away(a) - away(b))[0];
+      .sort((a, b) => trusted.includes(a) - trusted.includes(b) || away(a) - away(b))[0];
     if (!next) break;
     asked.set(next, trusted.length);
     tell(Math.min(0.95, k / (views.length * 0.7)));
@@ -173,17 +205,33 @@ export async function refocus({ views, ball }, again, tell) {
     if (!points.length) continue;
     let best = fits(next) + 0.03;
     let better = false;
-    for (const mask of await again.look(next.number, points)) {
+    const attempt = (mask) => {
       const known = next.hand ? mask.map((m, i) => (next.hand[i] ? 0 : m)) : mask;
       const box = boundingBox(known, next.width, next.height);
-      if (!box) continue;
+      if (!box) return;
       const clear = signedDistance(known, next.width, next.height);
       const sdf = next.hand ? signedDistance(mask.map((m, i) => m | next.hand[i]), next.width, next.height) : clear;
       const fit = fits({ ...next, clear, sdf });
-      if (fit <= best) continue;
+      if (fit <= best) return;
       best = fit;
       better = true;
       Object.assign(next, { mask: known, box, clear, sdf, open: box.clipped, maybe: null });
+    };
+    const masks = await again.look(next.number, points);
+    masks.forEach(attempt);
+    // Often each look finds one part only, like the picture on a box: put them together,
+    // and look once more where something is still missing.
+    const join = (parts) => parts.forEach((mask) => {
+      const both = mask.map((m, i) => (m || next.mask[i] ? 1 : 0));
+      if (belongs(next, both, spots)) attempt(both);
+    });
+    if (best < GOOD) join(masks);
+    if (best < GOOD) {
+      const gaps = placesIn(next, solid.filter((X) => {
+        const [x, y] = apply(next.P, X[0], X[1], X[2], [0, 0, 0]);
+        return x > 0 && y > 0 && x < next.width && y < next.height && sample(next.sdf, next.width, next.height, x, y) < -3;
+      }), null);
+      if (gaps.length) join(await again.look(next.number, gaps));
     }
     if (!better) continue;
     changed.add(next);
@@ -196,6 +244,24 @@ export async function refocus({ views, ball }, again, tell) {
     result.push({ number, mask, box, clear, sdf, maybe: null, astray: !trusted.includes(v), tex: await again.crop(number, box) });
   }
   return result;
+}
+
+// May the outline of v grow to this mask? Not if hardly any known point of the object
+// lies in what is added, though it should: then it is the thing next to it, like the
+// next box on the shelf. Where the object has few points, nothing can be said.
+export function belongs(v, mask, spots) {
+  const q = [0, 0, 0];
+  const area = [0, 0]; // before, added
+  const found = [0, 0];
+  mask.forEach((m, i) => m && area[v.mask[i] ? 0 : 1]++);
+  for (const X of spots) {
+    apply(v.P, X[0], X[1], X[2], q);
+    if (!(q[0] >= 0 && q[1] >= 0 && q[0] < v.width && q[1] < v.height)) continue;
+    const i = Math.floor(q[1]) * v.width + Math.floor(q[0]);
+    if (mask[i]) found[v.mask[i] ? 0 : 1]++;
+  }
+  const expected = (found[0] / Math.max(1, area[0])) * area[1];
+  return expected < 10 || found[1] > 0.2 * expected;
 }
 
 // Where to point at the object in a photo (0..1): its middle, and either end.

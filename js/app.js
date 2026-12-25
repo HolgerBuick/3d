@@ -812,7 +812,7 @@ function describeFree(report) {
   const { fit, placed, total, dropped, outlines: poor, unseen, round, glass, cup } = report;
   const help = report.looks || contradictory(report) ? 'Lege eine bunte Zeitung darunter, lass alles liegen und gehe mit dem Handy langsam darum herum.' : 'Mehr Fotos in kleineren Schritten helfen.';
   const why = contradictory(report)
-    ? `Bei ${poor.length} von ${placed} Fotos passt der Umriss nicht zur Form. Wahrscheinlich ist ein Teil der Aufnahmeorte falsch bestimmt. ${report.looks ? 'Einfarbige Dinge ohne Muster sind schwer. ' : 'Glänzende und einfarbige Dinge sind schwer. '}${help}`
+    ? `Bei ${poor.length} von ${placed} Fotos passt der Umriss nicht zur Form. Entweder ist der Gegenstand dort falsch ausgeschnitten, oder der Aufnahmeort stimmt nicht. ${report.looks ? 'Einfarbige Dinge ohne Muster sind schwer. ' : 'Glänzende und einfarbige Dinge sind schwer, ebenso ein unruhiger Hintergrund. '}${help}`
     : steep(report)
     ? 'Alle Fotos sind steil von oben aufgenommen. Wie hoch die Teile sind, ist deshalb teilweise geraten. Geh noch einmal herum und halte das Handy tiefer, sodass du schräg von der Seite auf den Gegenstand schaust.'
     : `${placed} von ${total} Fotos ließen sich zuordnen. ${report.looks ? `Einfarbige Dinge ohne Muster sind schwer: ${help}` : help}`;

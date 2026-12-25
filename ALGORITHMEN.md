@@ -18,13 +18,13 @@ Zwölf Handyvideos aus Googles
 Tassen, Kameras, Müslischachteln, Flaschen, Bücher), je 32 Bilder, die Kameras
 mit den mitgelieferten Messungen verglichen (Dezember 2026):
 
-- **Kameras meist sehr gut:** bei 9 von 11 auswertbaren Videos 1–2,5° (Median)
-  daneben, bei einer Tasse 7,6°; bei `camera_1` ist ein Teil der Fotos um mehr
-  als 8° falsch.
-- **Umrisse auf den angesehenen Prüfbildern meist richtig** (Tasse, Schachtel).
-- Schlechte Modelle kamen also vor allem aus falschen Kameras (Tasse, Kamera mit
-  spiegelndem Bildschirm), aus nur teilweise umrundeten Gegenständen (Rücken
-  geraten) und aus losen Phantomteilen (behoben, siehe unten).
+- **Kameras meist sehr gut:** bei 11 von 12 Videos 1–2° (Median) daneben, nur bei
+  der Tasse `cup_0` 7,6° (dort warnt die App).
+- **Umrisse öfter falsch als gedacht:** Sie zeigen manchmal nur einen Teil des
+  Gegenstands. Seit das behoben ist (siehe unten), gelingen `cereal_box_1` (vorher
+  abgelehnt) und `camera_1` (alle 32 statt 23 Fotos, 1,1° statt 2,5°).
+- Was noch schlecht aussieht: spiegelnde und dunkle Stellen (Unterseite von
+  `camera_0`), Rückseiten, die kein Foto zeigt (geraten), und `cup_0`.
 
 ## 1. Falsche Umrisse
 
@@ -39,6 +39,28 @@ auftauchen. Lehren daraus:
 
 - Farbe sagt nichts bei Weiß auf Hell; dort franste es Kanten aus.
 - Die Kennzahl „fit“ misst gegen die neuen Umrisse und schönt sich selbst.
+
+**Eingebaut: Teilumrisse zusammensetzen** (`refocus` in `js/sfm/outlines.js`,
+`node test/parts.mjs`). Im Video `cereal_box_1` hielt die Erkennung in einem
+Drittel der Fotos nur die aufgedruckte Schüssel für den Gegenstand. Die
+Abstimmung duldete 20 % falsche Umrisse, schrumpfte auf die Schüssel und ersetzte
+sogar richtige Umrisse durch falsche; die App lehnte ab. Jetzt:
+
+- Wie viele Umrisse falsch sein dürfen (20, 30 oder 40 %), entscheidet sich
+  danach, bei welcher Annahme die meisten zusammenpassen.
+- Findet die Erkennung nur Teile, werden sie vereinigt, und es wird gezielt dort
+  nachgefragt, wo laut gemeinsamer Form noch etwas fehlt.
+
+- Ergänzt wird nur, wo auch bekannte Punkte des Gegenstands liegen. Sonst käme die
+  Nachbarschachtel im Regal dazu (`cereal_box_0`). Gemessen: beim Nachbarn höchstens
+  11 % der sonstigen Punktdichte, bei echten Teilen mindestens 40 %; Grenze 20 %.
+- Zuerst kommen die Fotos dran, die sonst wegfielen, denn die Zeit ist begrenzt.
+
+Ergebnis: `cereal_box_1` mit 31 von 32 Fotos, Kameras 1,7° genau, erkennbare Schachtel
+mit kleiner Kerbe. Auch die vorher zerbrochene Tasse `cup_1` ist jetzt ganz, obwohl
+„fit“ dort von 0,95 auf 0,87 sank. Umgekehrt sah man die angewachsene
+Nachbarschachtel an keiner Kennzahl: Immer auch die Bilder ansehen. Grenze: Ab
+etwa 40 % falschen Umrissen ist nicht mehr entscheidbar, was der Gegenstand ist.
 
 Weitere Kandidaten: Trennlinie per Graph Cut an Helligkeitskanten; ein Netz mit
 Gedächtnis, das den Gegenstand von Foto zu Foto verfolgt.

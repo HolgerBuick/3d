@@ -33,6 +33,7 @@ let stream = null;
 let tilt = null; // degrees the camera looks down, from the motion sensor
 let watcher = null;
 let wakeLock = null;
+let replaced = null; // { rounds, zoom } that come back if the camera takes no photo
 
 // ---------- Keeping the work safe ----------
 
@@ -45,6 +46,9 @@ let saving = Promise.resolve();
 function save() {
   if (!restored) return saving;
   saving = saving.then(async () => {
+    // While a new recording has no photo yet, the old ones must stay stored. Asked only
+    // now: this may have waited in line since before the camera was opened.
+    if (replaced && !round?.photos.length) return;
     const all = rounds.flatMap((r) => [...r.photos, r.background].filter(Boolean));
     const work = {
       attempt,
@@ -71,7 +75,19 @@ function save() {
 }
 const newId = () => `${Date.now()}-${Math.random()}`;
 
-async function readBack(id) {
+// null if there is none, or it cannot be read; short of memory, it may work at a second go.
+async function readBack(id, again = true) {
+  try {
+    return await readStored(id);
+  } catch (error) {
+    console.warn(error);
+    if (!again) return null;
+    await new Promise((resume) => setTimeout(resume, 500));
+    return readBack(id, false);
+  }
+}
+
+async function readStored(id) {
   const entry = id && (await readPhoto(id));
   if (!entry) return null;
   const photo = await redevelop(new Blob([entry.jpeg], { type: 'image/jpeg' }));
@@ -82,6 +98,7 @@ async function readBack(id) {
 async function restore() {
   let work = null;
   const found = [];
+  let unreadable = 0;
   try {
     work = await readWork();
     if (work?.rounds.length) $('status').textContent = 'Deine Fotos werden wiederhergestellt …';
@@ -90,6 +107,7 @@ async function restore() {
       for (const id of r.photos) {
         const photo = await readBack(id);
         if (photo) photos.push(photo);
+        else unreadable++;
       }
       if (photos.length || !found.length) found.push({ ...r, photos, background: await readBack(r.background) });
     }
@@ -107,6 +125,7 @@ async function restore() {
   for (const [id, value] of Object.entries(work.settings)) if ($(id)) $(id)[$(id).type === 'checkbox' ? 'checked' : 'value'] = value;
   $('method').value = work.method ?? 'smart';
   refresh();
+  if (unreadable) $('status').textContent += ` ${unreadable === 1 ? 'Ein Foto ließ' : `${unreadable} Fotos ließen`} sich nicht mehr lesen.`;
   if (work.attempt && work.attempt < 3) {
     build(work.attempt + 1);
   } else if (work.attempt) {
@@ -163,7 +182,7 @@ let failures = 0; // in a row; most often memory was short for a moment, or the 
 async function find(photo, point, hands) {
   try {
     const { sure, hand } = await recognise(photo, point, hands);
-    if (photo.study.point === point) Object.assign(photo, { sure, hand }); // else asked again meanwhile
+    if (photo.study?.point === point) Object.assign(photo, { sure, hand }); // else asked again meanwhile
     failures = 0;
   } catch (error) {
     if (error.abandoned) {
@@ -191,10 +210,11 @@ async function prepare() {
       const r = rounds.find((q) => smart(q) && q.photos.some((p) => !p.sure));
       if (!r || attempt) break;
       const [photo, next] = r.photos.filter((p) => !p.sure);
+      const { point } = r;
       const own = study(photo, r);
       if (next && atOnce() > 1) study(next, r);
       await own;
-      if (!photo.sure && !photo.study) break; // did not work
+      if (!photo.sure && !photo.study && r.point === point) break; // did not work
       save();
     }
   } finally {
@@ -348,6 +368,7 @@ const usable = ({ photos }) => photos.length >= 8;
 function refresh() {
   rounds = rounds.filter((r) => r.photos.length || r === round);
   if (!round || !rounds.includes(round)) round = rounds[0] ?? null;
+  selected = Math.max(0, Math.min(selected, (round?.photos.length ?? 0) - 1));
   const notes = [];
   for (const [r, { photos, background }] of rounds.entries()) {
     if (!photos.length) continue;
@@ -411,10 +432,12 @@ for (const [id, index] of [['files', 0], ['files2', 1]]) {
     const files = [...target.files].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }) || a.lastModified - b.lastModified);
     target.value = '';
     if (!files.length) return;
-    try {
-      const loaded = [];
-      let film = false;
-      for (const [k, file] of files.entries()) {
+    const loaded = [];
+    let film = false;
+    let unreadable = 0;
+    let why = null;
+    for (const [k, file] of files.entries()) {
+      try {
         if (file.type.startsWith('video/')) {
           film = true;
           for await (const picture of picturesOf(file, (f) => ($('status').textContent = `Gute Bilder werden aus dem Video gesucht … ${Math.round(f * 100)} %`))) {
@@ -424,13 +447,20 @@ for (const [id, index] of [['files', 0], ['files2', 1]]) {
           $('status').textContent = `Foto ${k + 1} von ${files.length} wird geladen …`;
           loaded.push(await load(file));
         }
+      } catch (error) {
+        console.warn(error);
+        unreadable++;
+        why = error;
       }
-      if (!loaded.length) throw new Error('Im Video bewegt sich nichts.');
-      begin(index, film ? 'free' : 'files').photos = loaded;
-      refresh();
-    } catch (error) {
-      fail(error);
     }
+    if (!loaded.length) {
+      // Our own messages are meant for people, the browser's are not.
+      fail(why?.constructor === Error ? why : new Error(why ? 'Die Datei lässt sich nicht lesen. Ist es ein Foto oder ein Video?' : 'Im Video bewegt sich nichts.'));
+      return;
+    }
+    begin(index, film ? 'free' : 'files').photos = loaded;
+    refresh();
+    if (unreadable) $('status').textContent += ` ${unreadable === 1 ? '1 Datei ließ' : `${unreadable} Dateien ließen`} sich nicht lesen.`;
   };
 }
 
@@ -475,6 +505,7 @@ $('demo').onclick = async () => {
 };
 
 $('clear').onclick = () => {
+  if (rounds.some((r) => r.photos.length && !r.example) && !confirm('Alle Fotos verwerfen? Das lässt sich nicht rückgängig machen.')) return;
   rounds = [];
   round = null;
   $('method').value = 'smart'; // the photo of the empty place is gone, too
@@ -560,7 +591,7 @@ function shoot(automatic, picture) {
       else {
         r.photos.push(photo);
         if (r.photos.length === 1) navigator.storage?.persist?.();
-        check(photo, r, automatic);
+        check(photo, r, automatic).catch(console.warn);
       }
       undeveloped--;
       save();
@@ -602,6 +633,7 @@ async function check(photo, r, automatic) {
 // again: add to the photos of the last round instead of starting a new one
 async function photograph(index, kind, again = false) {
   const free = kind === 'free';
+  const zoom = $('zoom').value;
   for (const id of STARTERS) $(id).disabled = true;
   if (smart({})) warmUp();
   try {
@@ -637,6 +669,7 @@ async function photograph(index, kind, again = false) {
       rounds = kept;
       throw error;
     }
+    replaced = again ? null : { rounds: kept, zoom };
     running = false;
     hint();
     $('links').hidden = true;
@@ -710,7 +743,13 @@ $('capture').onclose = async () => {
   await developing;
   const wanted = Number($('count').value);
   const { photos } = round;
-  if (!photos.length) rounds = rounds.filter((r) => r !== round);
+  if (!photos.length && replaced?.rounds.length) {
+    rounds = replaced.rounds;
+    round = rounds.at(-1);
+    $('zoom').value = replaced.zoom;
+    selected = 0;
+  } else if (!photos.length) rounds = rounds.filter((r) => r !== round);
+  replaced = null;
   refresh();
   if (round?.kind === 'plate' && photos.length >= 8 && photos.length < wanted) {
     $('status').textContent += ` Geplant waren ${wanted}: Ist der Teller nicht ganz herum, wird die Form falsch.`;
@@ -929,7 +968,8 @@ async function shareOverview(button) {
   try {
     const photos = [];
     for (const r of rounds) {
-      const masks = await outlines(r, () => {});
+      // Where recognition fails, the picture is needed most: show what there is.
+      const masks = await outlines(r, () => {}).catch((error) => (console.warn(error), r.photos.map((p) => mask(p, r))));
       for (const [i, { width, height, rgba, hand }] of r.photos.entries()) photos.push({ width, height, rgba, hand, mask: masks[i], number: photos.length + 1 });
     }
     if (!photos.length) throw new Error('Es sind keine Fotos da.');

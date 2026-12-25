@@ -1,7 +1,7 @@
 // Lets the installed app start without internet. Online, the newest version is
 // always used; the stored copy is only the fallback.
 const PREFIX = 'photo-to-3d-';
-const CACHE = `${PREFIX}22`;
+const CACHE = `${PREFIX}23`;
 // The object recognition is large and never changes: fetched once, kept for good.
 const VISION = `${PREFIX}vision-1`;
 const FILES = [
@@ -16,7 +16,9 @@ const FILES = [
 ];
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(FILES)).then(() => self.skipWaiting()));
+  // Straight from the server: the browser may still hold files of the previous version.
+  const fresh = FILES.map((file) => new Request(file, { cache: 'reload' }));
+  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(fresh)).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (event) => {
@@ -38,13 +40,18 @@ async function answer(request, later) {
     return response;
   }
   const cache = await caches.open(CACHE);
+  const stored = () => cache.match(request, { ignoreSearch: true });
   try {
-    const response = await fetch(request);
-    if (response.ok) await cache.put(request, response.clone());
+    // Asks the server whether the file is still the same, so that versions do not mix.
+    const response = await fetch(request, { cache: 'no-cache' });
+    // A full storage must not cost the answer.
+    if (response.ok) later(cache.put(request, response.clone()).catch(() => {}));
+    // The server, or whatever stands in between, has a problem.
+    else if (response.status >= 500) return (await stored()) ?? response;
     return response;
   } catch (error) {
-    const stored = await cache.match(request, { ignoreSearch: true });
-    if (stored) return stored;
+    const kept = await stored();
+    if (kept) return kept;
     throw error;
   }
 }

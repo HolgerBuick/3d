@@ -92,6 +92,7 @@ Plain JavaScript without a build step. Serve the folder with any web server, e.g
 | `js/report.js` | One picture of all photos and what was recognised, to find out what went wrong |
 | `js/reconstruct.js`, `js/worker.js`, `js/crew.js` | The way from photos to model; spreading the work over processor cores |
 | `js/sfm/` | Free photos: structure from motion (`features` SIFT, `match`, `pose` minimal solvers, `mapper` incremental mapping, `adjust` bundle adjustment, `outlines` has wrongly recognised photos looked at again once the cameras are known, `ground` finds the table, `looks` finds the cameras of plain things from outlines and areas of colour, after BARF and Plenoxels, `gpu` does the same on the graphics chip where that is possible and faster, `arrange` puts it together) |
+| `js/consensus.js` | Where outlines contradict each other: judges them anew from all photos together |
 | `js/turntable.js` | Photos on a plate: camera positions from outlines alone |
 | `js/calibrate.js` | Finds camera tilt, axis and turning angles from the outlines |
 | `js/pattern.js` | Refines the angles by following the surface pattern |
@@ -112,7 +113,9 @@ collection. They are not part of this repository.
 When adding a file, also list it in `sw.js` and raise the cache number there.
 
 Test (needs Playwright with Chromium): `node test/e2e.mjs`.
-Free photos: `node test/free.mjs [picture.png] [plain | number of motifs]` (fewer motifs are harder). What people see meanwhile: `node test/making.mjs`. Automatic pictures and video: `node test/film.mjs camera|file` (`camera picture.png poor`: is there a warning in time?). A sliding plate: `node test/slip.mjs`. Hollows (Node only): `node test/depth.mjs`. Being closed midway: `node test/resume.mjs`. Recognition that fails to load: `node test/blind.mjs`. Round, shiny and clear things (Node only): `node test/round.mjs`. Plain things without a pattern (Node only): `node test/looks.mjs`; thin ones: `node test/thin.mjs`. What the app advises for them, a newspaper: `node test/news.mjs`. A cup turned by hand in large steps: `node test/cup.mjs`. A recognition that gets stuck, and giving up: `node test/stuck.mjs`. Graphics chip: `node test/gpu.mjs`. Bad input (Node only): `node test/robust.mjs`
+Free photos: `node test/free.mjs [picture.png] [plain | number of motifs]` (fewer motifs are harder). What people see meanwhile: `node test/making.mjs`. Automatic pictures and video: `node test/film.mjs camera|file` (`camera picture.png poor`: is there a warning in time?). A sliding plate: `node test/slip.mjs`. Hollows (Node only): `node test/depth.mjs`. Being closed midway: `node test/resume.mjs`. Recognition that fails to load: `node test/blind.mjs`. Round, shiny and clear things (Node only): `node test/round.mjs`. Plain things without a pattern (Node only): `node test/looks.mjs`; thin ones: `node test/thin.mjs`. What the app advises for them, a newspaper: `node test/news.mjs`. A cup turned by hand in large steps: `node test/cup.mjs`. A recognition that gets stuck, and giving up: `node test/stuck.mjs`. Graphics chip: `node test/gpu.mjs`. Bad input (Node only): `node test/robust.mjs`. Spoilt outlines (Node only): `node test/outlines.mjs`
+
+Which algorithms could help with what is collected in [ALGORITHMEN.md](ALGORITHMEN.md) (German).
 
 [three.js](https://threejs.org) is included in `vendor/` under the MIT licence,
 [MediaPipe](https://github.com/google-ai-edge/mediapipe) Tasks Vision 0.10.14 with its

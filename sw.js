@@ -1,7 +1,7 @@
 // Lets the installed app start without internet. Online, the newest version is
 // always used; the stored copy is only the fallback.
 const PREFIX = 'photo-to-3d-';
-const CACHE = `${PREFIX}23`;
+const CACHE = `${PREFIX}24`;
 // The object recognition is large and never changes: fetched once, kept for good.
 const VISION = `${PREFIX}vision-1`;
 const FILES = [

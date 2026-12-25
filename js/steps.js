@@ -107,3 +107,9 @@ export function duration(seconds) {
   if (seconds < 90) return 'eine Minute';
   return `${Math.round(seconds / 60)} Minuten`;
 }
+
+export const NARROW = 50; // degrees; with less nothing can be said about the shape
+const AROUND = 90; // unless the photos go this far around it, only from steeply above
+
+// Taken all from above: the shape is known from its base, but not how high its parts are.
+export const steep = ({ spread, turned = 0 }) => spread < NARROW && turned >= AROUND;

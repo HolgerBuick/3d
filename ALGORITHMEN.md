@@ -57,10 +57,20 @@ Symptome: einfarbige Dinge, „nur x von y Fotos ließen sich zusammensetzen“.
 - **Gelernte Merkmale** (XFeat, ALIKED mit LightGlue) finden auf schwach
   gemusterten Flächen oft mehr als SIFT. Ersetzt `features.js`/`match.js`;
   braucht eine Laufzeit für ONNX-Modelle. Größe und Gewinn ungeprüft.
-- **Falsche Kameras bemerken**: Bei der Tasse passten 13 von 32 richtigen
-  Umrissen nicht zur Form, die App meldete trotzdem Erfolg. Viele verworfene
-  Umrisse könnten ein Warnzeichen sein; die Schwelle muss so liegen, dass Dinge
-  auf Zeitung nicht fälschlich gewarnt werden. Nächster sinnvoller Versuch.
+- **Falsche Kameras bemerken** (eingebaut): Muss bei mehr als einem Fünftel der
+  Fotos der Umriss verworfen werden, meldet die App keinen Erfolg mehr, sondern
+  sagt, dass Aufnahmeorte vermutlich falsch sind. An den echten Videos trennt das
+  sauber: Tasse 13 von 32 und `camera_1` 9 von 23 (beide wirklich falsch), sonst
+  höchstens 2 von 32.
+
+## Steil von oben gefilmt (behoben)
+
+Ein Schuh, 134° umrundet, wurde abgelehnt („nur von einer Seite, ungefähr 40°“),
+obwohl alle 32 Kameras auf 1° stimmten. Von steil oben ändert sich die
+Blickrichtung kaum, auch wenn man weit herumgeht. Jetzt zählt zusätzlich, wie weit
+man um die Hochachse gegangen ist (`turned` in `js/sfm/arrange.js`): Das Modell
+wird gebaut, und die App sagt, dass Höhen teilweise geraten sind und das Handy
+tiefer gehalten werden soll (`node test/news.mjs "" steep`).
 
 ## 3. Vertiefungen und glatte Flächen fehlen
 

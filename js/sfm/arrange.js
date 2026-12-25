@@ -550,6 +550,7 @@ function scene(photos, total, { points, error, whole, standing: still, handled }
       unseen: unseen(eyes),
       cut: views.filter((v) => [v.box.x0 < 2, v.box.y0 < 2, v.box.x1 > v.width - 3, v.box.y1 > v.height - 3].filter(Boolean).length > 1).length / views.length,
       spread: spreadOf(views.filter((v) => v.carves || body).map((v) => v.eye)),
+      turned: floor !== undefined && !body ? turnedBy(views.filter((v) => v.carves).map((v) => v.eye)) : 0,
       upright,
       focal: views.map((v) => v.focal / Math.max(v.width, v.height)),
       cameras: views.map((v) => ({ number: v.number, eye: v.eye, R: v.R })),
@@ -649,6 +650,14 @@ function spreadOf(eyes) {
   let most = 0;
   for (const a of eyes) for (const b of eyes) most = Math.max(most, between(a, b));
   return most / RAD;
+}
+
+// How far the photos go around something that stands on a table, degrees: seen from
+// steeply above, a long way round hardly changes the direction one looks from.
+export function turnedBy(eyes) {
+  const ways = eyes.map(([x, , z]) => Math.atan2(x, z) / RAD).sort((a, b) => a - b);
+  if (ways.length < 2) return 0;
+  return 360 - Math.max(...ways.map((w, i) => (i ? w - ways[i - 1] : w + 360 - ways.at(-1))));
 }
 
 // Share of the surroundings (0..1) from which no photo looks at the object, not

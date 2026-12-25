@@ -11,7 +11,7 @@ import * as making from './making.js';
 import { zip } from './zip.js';
 import { overview } from './report.js';
 import { watchLinks } from './live.js';
-import { waysFor } from './steps.js';
+import { waysFor, steep } from './steps.js';
 import { changeModel,
   saveModel, listModels, deleteModel, savePhoto, readPhoto, listPhotoIds, deletePhoto, saveWork, readWork, } from './store.js';
 
@@ -802,11 +802,21 @@ function describe(report, clipped) {
 const enough = ({ looks }) => (looks ? 0.92 : 0.85);
 // Every photo of a cup that shows the handle stands for itself; a dozen will do.
 const sufficient = ({ placed, total, cup }) => placed >= (cup ? Math.min(12, total * 0.8) : total * 0.8);
-const convincing = (report) => (report.way === 'free' ? sufficient(report) && report.fit > enough(report) && report.unseen < 0.5 : report.error < 2.2);
+// Where many outlines had to be left out, camera positions are likely wrong, however well
+// the rest agrees: in real videos that was so with four outlines out of ten, never with
+// one out of ten.
+const contradictory = ({ outlines, placed }) => outlines.length > 0.2 * placed;
+const convincing = (report) => (report.way === 'free' ? sufficient(report) && !contradictory(report) && !steep(report) && report.fit > enough(report) && report.unseen < 0.5 : report.error < 2.2);
 
 function describeFree(report) {
   const { fit, placed, total, dropped, outlines: poor, unseen, round, glass, cup } = report;
-  const notes = [convincing(report) ? `✓ ${placed} von ${total} Fotos passen zusammen.` : `${placed} von ${total} Fotos ließen sich zuordnen. ${report.looks ? 'Einfarbige Dinge ohne Muster sind schwer: Lege eine bunte Zeitung darunter, lass alles liegen und gehe mit dem Handy langsam darum herum.' : 'Mehr Fotos in kleineren Schritten helfen.'}`];
+  const help = report.looks || contradictory(report) ? 'Lege eine bunte Zeitung darunter, lass alles liegen und gehe mit dem Handy langsam darum herum.' : 'Mehr Fotos in kleineren Schritten helfen.';
+  const why = contradictory(report)
+    ? `Bei ${poor.length} von ${placed} Fotos passt der Umriss nicht zur Form. Wahrscheinlich ist ein Teil der Aufnahmeorte falsch bestimmt. ${report.looks ? 'Einfarbige Dinge ohne Muster sind schwer. ' : 'Glänzende und einfarbige Dinge sind schwer. '}${help}`
+    : steep(report)
+    ? 'Alle Fotos sind steil von oben aufgenommen. Wie hoch die Teile sind, ist deshalb teilweise geraten. Geh noch einmal herum und halte das Handy tiefer, sodass du schräg von der Seite auf den Gegenstand schaust.'
+    : `${placed} von ${total} Fotos ließen sich zuordnen. ${report.looks ? `Einfarbige Dinge ohne Muster sind schwer: ${help}` : help}`;
+  const notes = [convincing(report) ? `✓ ${placed} von ${total} Fotos passen zusammen.` : why];
   if (round) notes.push(glass ? 'Durchsichtiges Glas erkannt. Unten kannst du die Oberfläche ändern.' : 'Runde Form erkannt. Glänzt es oder ist es aus Glas? Dann stelle das unten ein.');
   if (fit <= enough(report)) notes.push('Form und Fotos passen nur ungefähr zusammen.');
   if (cup) notes.push('Tasse mit Henkel erkannt.');

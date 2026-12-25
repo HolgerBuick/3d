@@ -15,13 +15,11 @@ import { marry, search, settle } from './sfm/looks.js';
 import { map } from './sfm/mapper.js';
 import { follow } from './sfm/live.js';
 import { toMesh } from './mesh.js';
-import { maybePlate } from './steps.js';
+import { NARROW, maybePlate, steep } from './steps.js';
 import { paint } from './texture.js';
 import { MISMATCH, joinRounds, readRound } from './turntable.js';
 
 // What other workers can do for this one, see crew.js.
-const NARROW = 50; // degrees; with less nothing can be said about the shape
-
 export const work = {
   measure,
   compare,
@@ -87,7 +85,7 @@ async function findCameras(rounds, options, progress, crew) {
     if (scene && scene.report.error < (rounds.every((r) => r.fixed) ? 1 : 0.5) && scene.report.second?.used !== false) return scene;
   }
   const { scene: free, clues } = await arrange(rounds, options, progress, crew);
-  if (free?.fit > 0.8 && free.report.spread < NARROW) {
+  if (free?.fit > 0.8 && free.report.spread < NARROW && !steep(free.report)) {
     problem = new Error(`Die Fotos zeigen den Gegenstand fast nur von einer Seite (ungefähr ${Math.round(free.report.spread / 5) * 5}° statt 360°). Geh einmal ganz um ihn herum, oder drehe ihn einmal ganz.`);
     throw Object.assign(problem, { clues });
   }

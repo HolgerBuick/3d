@@ -1,16 +1,19 @@
 // What the app advises for plain things: a white clothespin lies on a newspaper and the
 // phone is carried around it. White on white paper must not be taken for the paper.
-// Usage: node test/news.mjs [picture.png]
+// Usage: node test/news.mjs [picture.png] [steep]
+// steep: a good third of the way around, all from steeply above. That gives a model, but
+// the app must say that it is a guess, and what to do about it.
 import assert from 'node:assert/strict';
 import { address, chromium, server } from './serve.mjs';
 
+const steep = process.argv[3] === 'steep';
 const COUNT = 30;
 const browser = await chromium.launch();
 try {
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
   page.on('pageerror', (e) => console.log('page error', e.message));
   await page.goto(address);
-  const { photos, truth } = await page.evaluate(async (count) => {
+  const { photos, truth } = await page.evaluate(async ([count, steep]) => {
     const THREE = await import('three');
     let seed = 5;
     const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
@@ -82,8 +85,8 @@ try {
     const photos = [];
     const truth = [];
     for (let k = 0; k < count; k++) {
-      const around = (k / count) * 2 * Math.PI + random() * 0.08;
-      const height = ((28 + 16 * Math.sin(k * 0.9) + (k % 3) * 8) * Math.PI) / 180;
+      const around = (k / count) * (steep ? 0.4 : 1) * 2 * Math.PI + random() * 0.08;
+      const height = ((steep ? 69 + 3 * Math.sin(k * 0.9) : 28 + 16 * Math.sin(k * 0.9) + (k % 3) * 8) * Math.PI) / 180;
       const far = 1.75 + random() * 0.25;
       camera.position.set(far * Math.cos(height) * Math.sin(around), far * Math.sin(height), far * Math.cos(height) * Math.cos(around));
       camera.up.set(random() * 0.12 - 0.06, 1, random() * 0.12 - 0.06);
@@ -93,7 +96,7 @@ try {
       truth.push(camera.position.toArray());
     }
     return { photos, truth };
-  }, COUNT);
+  }, [COUNT, steep]);
   await page.setInputFiles('#files', photos.map((p, i) => ({ name: `${String(i).padStart(2, '0')}.jpg`, mimeType: 'image/jpeg', buffer: Buffer.from(p, 'base64') })));
   await page.waitForFunction((n) => document.querySelectorAll('#thumbs img').length === n, COUNT, { timeout: 30000 });
   const started = Date.now();
@@ -105,6 +108,8 @@ try {
   console.log({ seconds: (Date.now() - started) / 1000, ...report });
   assert.ok(report.placed >= 0.8 * COUNT, 'most photos placed');
   assert.ok(report.fit > 0.9, 'shape fills the outlines');
+  assert.equal(await page.getAttribute('#making', 'data-state'), steep ? 'poor' : 'good');
+  if (steep) assert.match(await page.textContent('#outcome'), /steil von oben/);
   const unit = (v) => v.map((x) => x / Math.hypot(...v));
   const angle = (a, b) => (Math.acos(Math.min(1, Math.max(-1, unit(a).reduce((s, x, k) => s + x * unit(b)[k], 0)))) * 180) / Math.PI;
   const off = cameras.flatMap((a) => cameras.filter((b) => b.number > a.number).map((b) => Math.abs(angle(a.eye, b.eye) - angle(truth[a.number - 1], truth[b.number - 1])))).sort((a, b) => a - b);

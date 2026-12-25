@@ -8,7 +8,7 @@ const FILES = [
   './', 'style.css', 'manifest.webmanifest',
   'js/align.js', 'js/app.js', 'js/calibrate.js', 'js/capture.js', 'js/carve.js', 'js/crew.js', 'js/demo.js', 'js/depth.js', 'js/frames.js', 'js/geometry.js', 'js/glb.js', 'js/hands.js',
   'js/install.js', 'js/live.js', 'js/look.js', 'js/making.js', 'js/mesh.js', 'js/pattern.js', 'js/photos.js', 'js/recognise.js', 'js/recognise-worker.js', 'js/reconstruct.js', 'js/report.js', 'js/round.js', 'js/segment.js', 'js/steps.js', 'js/store.js', 'js/texture.js', 'js/turntable.js', 'js/viewer.js', 'js/worker.js', 'js/zip.js',
-  'js/sfm/adjust.js', 'js/sfm/arrange.js', 'js/sfm/features.js', 'js/sfm/linear.js', 'js/sfm/gpu.js', 'js/sfm/handled.js', 'js/sfm/live.js', 'js/sfm/looks.js', 'js/sfm/mapper.js', 'js/sfm/ground.js', 'js/sfm/match.js', 'js/sfm/outlines.js', 'js/sfm/pose.js', 'js/sfm/repair.js', 'js/consensus.js', 'js/sfm/resting.js', 'js/sfm/trim.js',
+  'js/sfm/adjust.js', 'js/sfm/arrange.js', 'js/sfm/features.js', 'js/sfm/linear.js', 'js/sfm/gpu.js', 'js/sfm/handled.js', 'js/sfm/live.js', 'js/sfm/looks.js', 'js/sfm/mapper.js', 'js/sfm/ground.js', 'js/sfm/match.js', 'js/sfm/outlines.js', 'js/sfm/pose.js', 'js/sfm/repair.js', 'js/sfm/resting.js', 'js/sfm/trim.js',
   'vendor/controls/OrbitControls.js', 'vendor/loaders/GLTFLoader.js',
   'vendor/utils/BufferGeometryUtils.js', 'vendor/utils/SkeletonUtils.js',
   'vendor/three.core.js', 'vendor/three.module.js',

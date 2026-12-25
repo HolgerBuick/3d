@@ -8,7 +8,6 @@ import { candidates } from './match.js';
 import { between } from './pose.js';
 import { isRound, turnedBody } from '../round.js';
 import { byLooks } from './looks.js';
-import { consensus, contradicting } from '../consensus.js';
 import { repair } from './repair.js';
 import { resting } from './resting.js';
 import { trimmed } from './trim.js';
@@ -468,29 +467,11 @@ function turned({ views, into, ...rest }, { up, height }) {
   };
 }
 
-// Takes over the outlines that all photos together speak for. Returns how many
-// pixels changed, or null if nothing can be told.
-function agreed(views, space) {
-  const masks = consensus(views, space);
-  if (!masks) return null;
-  let changed = 0;
-  views.forEach((v, i) => {
-    const mask = largest(masks[i], v.width);
-    if (!mask.some(Boolean)) return;
-    for (let p = 0; p < mask.length; p++) if (!mask[p] !== !v.mask[p]) changed++;
-    v.mask = mask;
-  });
-  return changed;
-}
-
 // Checks the outlines against each other and finds the space the object takes up.
 function scene(photos, total, { points, error, whole, standing: still, handled }, { views, ball, upright, into, floor }) {
-  // Outlines that contradict each other are all judged anew together. Otherwise only
-  // parts the recognition missed are sought, and not if the surroundings stay with
-  // the object, like a cloth it stands on: they look alike from all sides too.
-  let repaired = !handled && contradicting(views, ball) ? agreed(views, ball) : null;
-  // The second time with better neighbours.
-  repaired ??= whole || still || handled ? 0 : repair(views, ball) + repair(views, ball);
+  // Not if the surroundings stay with the object, like a cloth it stands on: they
+  // look alike from all sides too, and colour alone cannot tell them apart.
+  const repaired = whole || still || handled ? 0 : repair(views, ball) + repair(views, ball); // the second time with better neighbours
   if (repaired) {
     for (const v of views) {
       v.clear = signedDistance(v.mask, v.width, v.height);

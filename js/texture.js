@@ -303,6 +303,11 @@ export function paint({ positions, normals, indices }, views, grid, tell = () =>
     }
   }
 
+  // A loose piece of which no photo shows anything took no colour from anywhere. It is
+  // none of the thing: outlines leave room for such phantoms behind what was seen.
+  const some = known.some(Boolean);
+  const real = (t) => !some || known[indices[t * 3]];
+
   // Patches.
   // Unseen surface has no photo to lie flat in: split it by direction, so that
   // floor and wall, for instance, do not end up on top of each other.
@@ -318,7 +323,7 @@ export function paint({ positions, normals, indices }, views, grid, tell = () =>
   const chartOf = new Int32Array(T).fill(-1);
   const charts = [];
   for (let first = 0; first < T; first++) {
-    if (chartOf[first] >= 0) continue;
+    if (chartOf[first] >= 0 || !real(first)) continue;
     const id = charts.length;
     const triangles = [first];
     chartOf[first] = id;
@@ -519,7 +524,7 @@ export function paint({ positions, normals, indices }, views, grid, tell = () =>
     positions: new Float32Array(outPositions),
     normals: new Float32Array(outNormals),
     uvs: outUv,
-    indices: outIndices,
+    indices: outIndices.slice(0, written),
     steady: Uint8Array.from(outSteady),
     atlas: { width: ATLAS_WIDTH, height, rgba: atlas },
   };
